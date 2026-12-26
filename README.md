@@ -50,7 +50,9 @@ catch (error) { page.handoff(`Sign in, please: ${error}`); }
 
 - A failed call throws, `catch` gets the reason. A human who runs `fox take` ends the script, past any `catch`.
 - A script has its own session named like its file, so its logins are kept for the next run. `--session` picks another one.
-- The browser is closed at the end of the script, also after an error or Ctrl-C. Only a human who took over keeps it.
+- The browser is closed at the end of the script, also after an error or Ctrl-C. Only a human who ran `fox take` keeps it. Ctrl-C ends a handoff and closes its page.
+- A `kill` takes effect when the running command is done.
+- A download that takes over 30 seconds fails. The limit is agent-browser's.
 
 ## Start here
 

@@ -7,21 +7,8 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use session::Session;
+use session::{OWNED, Session, say};
 
-/// Flags that would replace what fox sets, the lock included.
-const OWNED: [&str; 10] = [
-    "--action-policy",
-    "--auto-connect",
-    "--cdp",
-    "--config",
-    "--idle-timeout",
-    "--namespace",
-    "--profile",
-    "--restore",
-    "--restore-save",
-    "--session-name",
-];
 const USAGE: &str = "\
 fox [--session <name>] [--engine chrome|lightpanda] [--input-mode human|smooth|instant] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
@@ -86,26 +73,26 @@ fn run() -> Result<()> {
     }
     .join("fox");
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let name =
-        session.or_else(|| env::var("AGENT_BROWSER_SESSION").ok()).unwrap_or_else(|| match words[..] {
-            ["run", file, ..] => name_of(file),
-            _ => "default".to_owned(),
-        });
+    let name = match (session, &words[..]) {
+        (Some(name), _) => name,
+        (None, ["run", file, ..]) => name_of(file),
+        _ => env::var("AGENT_BROWSER_SESSION").unwrap_or("default".to_owned()),
+    };
     let session = Session::open(&root, name, engine, input)?;
     match words[..] {
         ["take"] => session.take(),
-        ["return"] => session.give_back(&root),
+        ["return"] => session.give_back(),
         ["handoff", message] => session.handoff(message),
         ["take" | "return" | "handoff", ..] => Err(USAGE.to_owned()),
-        ["run", file, ref params @ ..] => script::run(&root, session, file, params),
+        ["run", file, ref params @ ..] => script::run(session, file, params),
         ["run"] => Err(USAGE.to_owned()),
         _ => {
             session.refuse_locked()?;
             let Some((selector, text, clear)) = session.by_hand(&words)? else {
-                return session.pass(&root, &args);
+                return session.pass(&words);
             };
             session.type_by_hand(selector, text, clear)?;
-            println!("✓ Done");
+            say("✓ Done");
             Ok(())
         }
     }

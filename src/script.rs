@@ -1,15 +1,16 @@
 //! `fox run`: Rhai scripts that drive one session.
 
 use std::cell::RefCell;
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::{fs, process};
 
 use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position, Scope};
 
 use crate::Result;
-use crate::session::{STOPPED, Session, at};
+use crate::session::{STOPPED, Session, at, say};
 
 type Answer<T> = std::result::Result<T, Box<EvalAltResult>>;
 
@@ -21,9 +22,14 @@ impl Page {
     /// Runs one step. After a stop signal, or when a human has taken over, it ends the script past any `catch`.
     fn step<T>(&self, step: impl FnOnce(&mut Session) -> Result<T>) -> Answer<T> {
         let mut session = self.0.borrow_mut();
-        step(&mut session).map_err(|error| match session.is_locked() {
-            Ok(false) if !STOPPED.load(Ordering::Relaxed) => error.into(),
-            _ => Box::new(EvalAltResult::ErrorTerminated(error.into(), Position::NONE)),
+        step(&mut session).map_err(|error| {
+            let end =
+                |reason: String| Box::new(EvalAltResult::ErrorTerminated(reason.into(), Position::NONE));
+            match session.refuse_locked() {
+                Err(held) => end(held),
+                Ok(()) if STOPPED.load(Ordering::Relaxed) => end("stopped".to_owned()),
+                Ok(()) => error.into(),
+            }
         })
     }
 
@@ -33,8 +39,9 @@ impl Page {
 }
 
 /// Runs the script and closes the browser at its end, unless a human has the page.
-pub fn run(root: &Path, session: Session, file: &str, args: &[&str]) -> Result<()> {
+pub fn run(session: Session, file: &str, args: &[&str]) -> Result<()> {
     session.refuse_locked()?;
+    let _reserved = session.reserve()?;
     ctrlc::set_handler(|| STOPPED.store(true, Ordering::Relaxed)).map_err(|e| e.to_string())?;
 
     let page = Page(Rc::new(RefCell::new(session)));
@@ -42,19 +49,20 @@ pub fn run(root: &Path, session: Session, file: &str, args: &[&str]) -> Result<(
     scope.push_constant("args", args.iter().map(|a| Dynamic::from(a.to_string())).collect::<Array>());
     let result = engine(&page).run_file_with_scope(&mut scope, file.into());
     let session = page.0.borrow();
-    if STOPPED.load(Ordering::Relaxed) {
-        session.end(root)?;
-        return Err(format!("{file}: stopped"));
-    }
-    if !session.is_locked()? {
-        session.close()?;
-    }
-    result.map_err(|error| format!("{file}: {error}"))
+    let closed = if session.is_locked()? { Ok(()) } else { session.close() };
+    result.map_err(|error| match error.unwrap_inner() {
+        // Rhai prints this one without the reason.
+        EvalAltResult::ErrorTerminated(reason, _) if !reason.is_unit() => format!("{file}: {reason}"),
+        EvalAltResult::ErrorTerminated(..) => format!("{file}: stopped"),
+        _ => format!("{file}: {error}"),
+    })?;
+    closed
 }
 
 fn engine(page: &Page) -> Engine {
     let mut engine = Engine::new();
     engine.on_progress(|_| STOPPED.load(Ordering::Relaxed).then_some(Dynamic::UNIT));
+    engine.on_print(say);
     engine.register_type_with_name::<Page>("Page");
 
     let opened = page.clone();
@@ -112,16 +120,20 @@ fn engine(page: &Page) -> Engine {
 
 /// The value of a JSON text. Text that is no JSON stays a string.
 fn value(json: &str) -> Dynamic {
-    let map = Engine::new_raw().parse_json(format!(r#"{{"value":{json}}}"#), true);
-    map.ok().and_then(|mut map| map.remove("value")).unwrap_or_else(|| json.to_owned().into())
+    serde_json::from_str(json).unwrap_or_else(|_| json.to_owned().into())
 }
 
 /// Saves the whole file or nothing. A name that ends with .pdf takes only a PDF.
 fn download(session: &Session, button: &str, file: &Path) -> Result<()> {
     let file = std::path::absolute(file).map_err(at(file))?;
     let folder = file.parent().ok_or_else(|| format!("{} is not a file name", file.display()))?;
-    let partial = folder.join(format!(".fox-{}", process::id()));
-    fs::create_dir_all(&partial).map_err(at(&partial))?;
+    let partial = folder.join(format!(".fox-{}", session.name));
+    if partial.exists() {
+        eprintln!("fox: removing {}, left by a crashed run", partial.display());
+        fs::remove_dir_all(&partial).map_err(at(&partial))?;
+    }
+    fs::create_dir_all(folder).map_err(at(folder))?;
+    fs::DirBuilder::new().mode(0o700).create(&partial).map_err(at(&partial))?;
     let new = partial.join("file");
     let saved = session.perform(&["download", button, &new.to_string_lossy()]).and_then(|_| {
         let is_pdf = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
@@ -130,14 +142,15 @@ fn download(session: &Session, button: &str, file: &Path) -> Result<()> {
         }
         fs::rename(&new, &file).map_err(at(&file))
     });
-    fs::remove_dir_all(&partial).map_err(at(&partial))?;
-    saved
+    let removed = fs::remove_dir_all(&partial).map_err(at(&partial));
+    saved.and(removed)
 }
 
 /// One map per line. The first line names the columns.
 fn read_tsv(file: &Path) -> Result<Array> {
     let text = fs::read_to_string(file).map_err(at(file))?;
-    let mut lines = text.lines().enumerate().filter(|(_, line)| !line.trim().is_empty());
+    let mut lines =
+        text.trim_start_matches('\u{feff}').lines().enumerate().filter(|(_, line)| !line.trim().is_empty());
     let names: Vec<&str> = lines.next().map_or(Vec::new(), |(_, line)| line.split('\t').collect());
     lines
         .map(|(number, line)| {

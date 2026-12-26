@@ -45,11 +45,16 @@ let seen = page.js("({n: [1, 2], text: document.querySelector('.result').textCon
 print(`${page.title()} | ${page.text(".result")} | ${page.value("#month")} | ${seen.n[1] + 1} | ${seen.text}`);
 print(page.run(["get", "count", "input"]));
 try { page.click("#none"); } catch (error) { print("caught"); }
+print(page.js("'tab\\t, \\b and \"quotes\"'").len());
+for words in [["--session", "other", "get", "url"], ["--action-policy=x", "get", "url"]] {
+    try { page.run(words); print("not refused"); } catch (error) { }
+}
 EOF
-is "script calls, engine change with the login kept" "$(fox --input-mode instant run "$work/api.rhai" "$url" --engine 2>/dev/null)" \
+is "script calls, engine change with the login kept" "$(AGENT_BROWSER_SESSION=wrong fox --input-mode instant run "$work/api.rhai" "$url" --engine 2>/dev/null)" \
   "Invoices | Invoice --engine | --engine | 3 | Invoice --engine
 2
-caught"
+caught
+20"
 browser_of() { pgrep -f "$work/.local/share/fox/$1/profile" >/dev/null; }
 if browser_of api; then fail "the script left its browser running"; fi
 echo "ok   the browser is closed at the end"
@@ -70,8 +75,29 @@ if grep -q swallowed "$work/steps"; then fail "catch swallowed the takeover"; fi
 browser_of loop || fail "the script closed the browser of the human"
 echo "ok   a takeover ends the script past catch, the page stays"
 if fox run "$work/loop.rhai" "$url/login" 2>/dev/null; then fail "a script started during a takeover"; fi
+grep -q 'a human has control' "$work/loop.err" || fail "the reason is missing: $(cat "$work/loop.err")"
+echo "for i in 0..9 { try { open(args[0]).run(args[1].split(' ')); print(i); } catch { } }" >"$work/other.rhai"
+is "a script cannot touch the human's page of another session" \
+  "$(fox run "$work/other.rhai" "$url/login" 'dashboard stop' 2>/dev/null; fox run "$work/other.rhai" "$url/login" 'close --all' 2>/dev/null)" ""
 human_returns loop
+echo 'open(args[0]).wait(3000); print("went on");' >"$work/slow.rhai"
+fox --session loop run "$work/slow.rhai" "$url/login" >"$work/steps" 2>&1 &
+run=$!
+sleep 1
+fox --session loop take >/dev/null &
+taken=$!
+sleep 0.5
+kill "$run"
+wait "$run" || true
+wait "$taken"
+browser_of loop || fail "a signal closed the page a human had taken"
+if fox --session loop get url >/dev/null 2>&1; then fail "a signal ended the takeover"; fi
+echo "ok   a signal does not end a takeover"
+human_returns loop
+
 start_loop
+if fox run "$work/loop.rhai" "$url/login" 2>/dev/null; then fail "two scripts shared a session"; fi
+echo "ok   a second script on the session is refused"
 kill "$run"
 if wait "$run"; then fail "a stopped script reported success"; fi
 if browser_of loop; then fail "a stopped script left its browser running"; fi
@@ -86,6 +112,9 @@ if browser_of loop || curl -sf http://localhost:4848 >/dev/null; then fail "a st
 fox --session loop get url >/dev/null 2>&1 || fail "a stopped handoff left the session locked"
 fox --session loop close >/dev/null 2>&1
 echo "ok   a stopped handoff cleans up"
+(fox run "$work/loop.rhai" "$url/login" 2>/dev/null || true) | head -1 >/dev/null
+if browser_of loop; then fail "a closed output left the browser running"; fi
+echo "ok   a closed output ends the script and its browser"
 
 printf 'file\turl\tbutton\n' >"$work/list.tsv"
 for kind in attachment tab member-1 member-2 broken; do
@@ -93,6 +122,11 @@ for kind in attachment tab member-1 member-2 broken; do
 done >>"$work/list.tsv"
 
 printf 'file\turl\tbutton\n../escape.pdf\t%s/paper/attachment\t#pdf\n' "$url" >"$work/bad.tsv"
+printf 'file\turl\tbutton\na.pdf\tx\ty\na.pdf\tx\ty\n' >"$work/twice.tsv"
+printf 'file\turl\tbutton\n\tx\ty\n' >"$work/empty.tsv"
+for list in twice empty; do
+  if "$script" "$work/$list.tsv" "$work/out" >/dev/null 2>&1; then fail "$list names were accepted"; fi
+done
 if "$script" "$work/bad.tsv" "$work/out" 2>/dev/null; then fail "a name outside the directory was accepted"; fi
 [ ! -e "$work/escape.pdf" ] || fail "a file was written outside the directory"
 echo "ok   a name outside the directory is refused"

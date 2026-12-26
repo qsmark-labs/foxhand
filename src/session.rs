@@ -13,10 +13,24 @@ use std::{fs, thread};
 use crate::Result;
 
 const ALLOW: &str = r#"{"default":"allow"}"#;
-/// Reading is refused too, because the page may hold a password the human types. `take` needs `url`.
-const LOCK: &str = r#"{"default":"deny","allow":["url"]}"#;
+/// Reading is refused too, because the page may hold a password the human types. fox itself needs `url`
+/// to take and `close` to end a handoff.
+const LOCK: &str = r#"{"default":"deny","allow":["url","close"]}"#;
 /// Chromium downloads a PDF instead of showing it in the tab.
 const PREFERENCES: &str = r#"{"plugins":{"always_open_pdf_externally":true}}"#;
+/// Flags that would replace what fox sets, the lock included.
+pub const OWNED: [&str; 10] = [
+    "--action-policy",
+    "--auto-connect",
+    "--cdp",
+    "--config",
+    "--idle-timeout",
+    "--namespace",
+    "--profile",
+    "--restore",
+    "--restore-save",
+    "--session-name",
+];
 const DASHBOARD: &str = "http://localhost:4848";
 /// The first one is the default.
 const ENGINES: [&str; 2] = ["chrome", "lightpanda"];
@@ -26,7 +40,7 @@ const INPUTS: [&str; 3] = ["human", "smooth", "instant"];
 const LONGEST_TYPED: usize = 200;
 /// Inputs a person sets with a picker, where typed letters do not work.
 const PICKERS: [&str; 7] = ["color", "date", "datetime-local", "month", "range", "time", "week"];
-/// Set by Ctrl-C while a script runs. The script then ends and cleans up.
+/// Set by Ctrl-C while a script runs, and when nobody reads its output any more. The script then ends and cleans up.
 pub static STOPPED: AtomicBool = AtomicBool::new(false);
 
 pub struct Session {
@@ -159,6 +173,13 @@ impl Session {
             return Err("stopped".to_owned());
         }
         self.refuse_locked()?;
+        for word in words.iter().take_while(|word| **word != "--") {
+            let flag = word.split('=').next().unwrap_or_default();
+            if OWNED.contains(&flag) || ["--session", "--engine", "--input-mode"].contains(&flag) {
+                return Err(format!("a script does not set {flag}"));
+            }
+        }
+        self.prepare(words)?;
         match self.by_hand(words)? {
             Some((selector, text, clear)) => self.type_by_hand(selector, text, clear).map(|()| String::new()),
             None => self.run(words),
@@ -178,17 +199,14 @@ impl Session {
         forget_engine(&self.dir)
     }
 
-    /// Ends the session whoever has control.
-    pub fn end(&self, root: &Path) -> Result<()> {
-        if self.is_locked()? {
-            self.unlock(root)?;
-        }
-        self.close()
+    /// The folder that holds all sessions.
+    fn root(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
     }
 
-    fn unlock(&self, root: &Path) -> Result<()> {
+    fn unlock(&self) -> Result<()> {
         self.set_policy(ALLOW)?;
-        if !any_locked(root)? {
+        if !any_locked(self.root())? {
             self.run(&["dashboard", "stop"])?;
         }
         Ok(())
@@ -198,20 +216,26 @@ impl Session {
         Ok(PICKERS.contains(&self.run(&["get", "attr", selector, "type"])?.as_str()))
     }
 
-    /// Hands the command over to agent-browser. Returns only when that fails.
-    pub fn pass(&self, root: &Path, args: &[String]) -> Result<()> {
-        let command = args.iter().find(|a| !a.starts_with('-')).map_or("", String::as_str);
+    /// Keeps a command from reaching the page of a human in another session, and tracks closing.
+    fn prepare(&self, words: &[&str]) -> Result<()> {
+        let command = words.iter().find(|a| !a.starts_with('-')).map_or("", |a| *a);
         let closes = matches!(command, "close" | "quit" | "exit");
-        let all = closes && args.iter().any(|a| a == "--all");
-        if (all || command == "dashboard") && any_locked(root)? {
+        let all = closes && words.contains(&"--all");
+        if (all || command == "dashboard") && any_locked(self.root())? {
             return Err("a human has control of a session".to_owned());
         }
         if closes {
-            for dir in if all { sessions(root)? } else { vec![self.dir.clone()] } {
+            for dir in if all { sessions(self.root())? } else { vec![self.dir.clone()] } {
                 forget_engine(&dir)?;
             }
         }
-        Err(not_started(self.browser().args(args).exec()))
+        Ok(())
+    }
+
+    /// Hands the command over to agent-browser. Returns only when that fails.
+    pub fn pass(&self, words: &[&str]) -> Result<()> {
+        self.prepare(words)?;
+        Err(not_started(self.browser().args(words).exec()))
     }
 
     pub fn take(&self) -> Result<()> {
@@ -226,15 +250,21 @@ impl Session {
         self.run(&["get", "url"])
             .and_then(|_| self.run(&["dashboard", "start"]))
             .map_err(|e| format!("session '{}' is locked, but {e}", self.name))?;
-        println!("You have control of session '{}': {DASHBOARD}", self.name);
-        println!("Give it back in a terminal with: fox --session {} return", self.name);
+        say(&format!("You have control of session '{}': {DASHBOARD}", self.name));
+        say(&format!("Give it back in a terminal with: fox --session {} return", self.name));
         Ok(())
     }
 
     /// For scripts: blocks until a human runs `fox return`, however long that takes.
     pub fn handoff(&self, message: &str) -> Result<()> {
-        self.take()?;
-        println!("{message}");
+        self.refuse_locked()?;
+        if let Err(error) = self.take() {
+            if self.is_locked()? {
+                self.unlock()?;
+            }
+            return Err(error);
+        }
+        say(message);
         let note = Command::new("notify-send")
             .args(["--app-name=fox", "--urgency=critical", "--", message])
             .arg(format!("{DASHBOARD}\nThen run in a terminal: fox --session {} return", self.name))
@@ -244,6 +274,9 @@ impl Session {
         }
         while self.is_locked()? {
             if STOPPED.load(Ordering::Relaxed) {
+                // Closed before it is unlocked, so nobody reads what the human typed.
+                self.close()?;
+                self.unlock()?;
                 return Err("stopped".to_owned());
             }
             thread::sleep(Duration::from_millis(500));
@@ -251,18 +284,33 @@ impl Session {
         Ok(())
     }
 
+    /// Keeps a second script off this session for as long as the file is open.
+    pub fn reserve(&self) -> Result<fs::File> {
+        let path = self.dir.join("script.lock");
+        let file = fs::File::create(&path).map_err(at(&path))?;
+        file.try_lock().map_err(|_| format!("another script uses session '{}'", self.name))?;
+        Ok(file)
+    }
+
     pub fn is_locked(&self) -> Result<bool> {
         Ok(fs::read_to_string(self.policy()).map_err(at(&self.policy()))? == LOCK)
     }
 
-    pub fn give_back(&self, root: &Path) -> Result<()> {
+    pub fn give_back(&self) -> Result<()> {
         // An agent runs commands without a terminal, so it does not end the takeover by itself.
         if !io::stdin().is_terminal() {
             return Err("only a human gives the page back: run this in a terminal".to_owned());
         }
-        self.unlock(root)?;
-        println!("The agent has control of session '{}'.", self.name);
+        self.unlock()?;
+        say(&format!("The agent has control of session '{}'.", self.name));
         Ok(())
+    }
+}
+
+/// Prints a line. A reader that went away must not end a takeover or a cleanup half way.
+pub fn say(text: &str) {
+    if writeln!(io::stdout(), "{text}").is_err() {
+        STOPPED.store(true, Ordering::Relaxed);
     }
 }
 
