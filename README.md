@@ -1,6 +1,21 @@
-# FOX — implementation handoff
+# FOX
 
-This repository is a **specification only**. It contains no browser executable and claims no runtime proof. The product, its tests and the Go enforcement binaries are to be built by the implementing agent, or reused and certified.
+`fox` is a small Rust command on top of stock [agent-browser](https://github.com/vercel-labs/agent-browser) 0.45.1. The rest of the specification is not built.
+
+It needs `agent-browser` and Chromium on `PATH`. Build it with `make build`, the result is `dist/fox`.
+
+```bash
+fox open https://example.com          # any agent-browser command, in a session that keeps its login
+fox download "a.invoice" invoice.pdf  # saves the original file, the page stays open
+fox take                              # the agent is locked out, a human works in the live page
+fox return                            # the agent continues in the same page
+fox close                             # stops the browser; nothing stops it by itself
+```
+
+- A script is a shell file with `fox` commands. It stops at its next command when a human takes over.
+- `--session <name>` keeps logins and pages apart. The default is `default`.
+- State is in `~/.local/share/fox/<session>`, saved logins in `~/.agent-browser`, not encrypted unless `AGENT_BROWSER_ENCRYPTION_KEY` is set.
+- The lock stops an agent that uses `fox`. An agent that calls agent-browser directly or edits the policy file gets around it.
 
 ## Start here
 
@@ -16,7 +31,7 @@ Open this directory in Claude Code or Codex and give the agent this prompt:
 - [Systems](systems/README.md) — domain, precise API/engine/ownership/artifact contracts, fitness, research ledger.
 - [Methods](methods/README.md) — F00 selection, UI-first contract, vertical tasks and review.
 - [Tools](tools/README.md) — mechanical checks and Go enforcement contracts (implementation work, not prebuilt binaries).
-- [Status](output/status.md) — current execution status (all NOT_STARTED), selection template.
+- [Status](output/status.md) — current execution status and the measured route selection.
 
 Estimate for a full custom build: 30–56 focused engineering hours, not a promise. The weekend target is a checkpoint, not the full release. PinchTab is the first reuse candidate, GSD Browser and agent-browser are comparisons, and Blood is a deferred experimental engine. See [ADR-0004](principles/decisions/0004-reuse-first.md).
 

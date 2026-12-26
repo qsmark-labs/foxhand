@@ -39,7 +39,7 @@ Stock agent-browser times out on a PDF that opens in the tab. The fix is a prefe
 
 - The lock stops an agent that follows the rules. An agent under the same user can rewrite the file or pass another policy.
 - The live view accepts input at any time, so a human can also type while the agent holds control.
-- `--restore` saves cookies and localStorage to disk, unencrypted unless `AGENT_BROWSER_ENCRYPTION_KEY` is set, and by default deletes them after 30 days.
+- `--restore` saves cookies and localStorage to disk, unencrypted unless `AGENT_BROWSER_ENCRYPTION_KEY` is set. They are kept until `AGENT_BROWSER_STATE_EXPIRE_DAYS` is set, and `fox` removes that variable.
 - The dashboard on loopback needs no token.
 - `keyboard type` into the live view once moved focus to the dashboard's chat box. Single key presses worked. Cause unknown.
 - Not tested: capture stopping after the last viewer leaves, memory.
