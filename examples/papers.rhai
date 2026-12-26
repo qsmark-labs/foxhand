@@ -9,8 +9,8 @@ fn fetch(paper, dir) {
     try {
         let page = open(paper.url);
         if paper.before != "" {
-            // A banner that was answered before does not come back.
-            try { page.click(paper.before); } catch { }
+            // Some sites load the page again after the answer, and do not ask a second time.
+            try { page.click(paper.before); page.wait(paper.button); } catch { }
         }
         page.download(paper.button, `${dir}/${paper.file}`);
         print(`saved  ${paper.file}`);

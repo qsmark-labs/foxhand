@@ -13,4 +13,4 @@ Decision 4, by the owner on 2026-12-26: `fox` moves the pointer and types like a
 
 Decision 5, by the owner on 2026-12-26: scripts are Rhai files run by `fox run`, shell use stays.
 
-Next: a review and the merge of `fox-command`.
+Next: the merge of `fox-run`.
