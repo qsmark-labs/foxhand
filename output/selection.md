@@ -12,9 +12,11 @@ The owner relaxed C01 on 2026-12-26: Go or Rust, no TypeScript or Bun to write.
 | Invisible by default | PASS | FAIL, `headless` defaults to false | PASS |
 | Same tab across CLI calls | PASS | PASS | PASS |
 | Download by clicking in the page | PASS, attachment and blob | UNSUPPORTED, no download command | UNSUPPORTED, takes a URL only |
-| Inline PDF, original bytes | FAIL stock; PASS after setting the link's `download` attribute | NOT_RUN | NOT_RUN |
+| Inline PDF, original bytes | FAIL stock; PASS with the profile preference below, also from another origin | NOT_RUN | NOT_RUN |
 | Saved script, run twice | PASS, about 1 s each | NOT_RUN | NOT_RUN |
 | Agent locked out during takeover | PASS through the policy file | FAIL, `type`, `eval`, `navigate` and `batch` all ran | PASS for `fill`, `eval`, `nav`, `reload` |
+| Takeover while a script runs | PASS, the script stopped with exit 1 at its next action | NOT_RUN | NOT_RUN |
+| Login survives a browser restart | PASS with `--restore`; `--profile` alone loses session cookies | NOT_RUN | NOT_RUN |
 | Lock never returns to the agent by itself | PASS, a file has no timeout | NOT_RUN | FAIL when a timeout is set, `fill` ran after it |
 | Human edits the locked tab in the live view | PASS, same nonce | NOT_RUN | NOT_RUN |
 
@@ -27,11 +29,17 @@ agent-browser re-reads its `--action-policy` file before every command, and the 
 
 Refused while locked: `fill`, `eval`, `open`, `reload`, `tab new`, `press`, `find ... fill`, `download`, `batch`, `close`. `snapshot` and `get` still worked.
 
+An action already running when the lock is written still finishes. Commands of one session run one after another: a `get url` sent after the lock returned only when that action was done. The take command must wait for it before it says the human has control.
+
+## Inline PDF
+
+Stock agent-browser times out on a PDF that opens in the tab. The fix is a preference in the profile, written before the first launch: `{"plugins":{"always_open_pdf_externally":true}}` in `<profile>/Default/Preferences`. The click then downloads the original bytes, and neither the page nor the link changes.
+
 ## Known gaps
 
 - The lock stops an agent that follows the rules. An agent under the same user can rewrite the file or pass another policy.
 - The live view accepts input at any time, so a human can also type while the agent holds control.
-- The `download` attribute works for links on the page's own origin only. A PDF from another origin is untested.
+- `--restore` saves cookies and localStorage to disk, unencrypted unless `AGENT_BROWSER_ENCRYPTION_KEY` is set, and by default deletes them after 30 days.
 - The dashboard on loopback needs no token.
 - `keyboard type` into the live view once moved focus to the dashboard's chat box. Single key presses worked. Cause unknown.
-- Not tested: an action still running when the human takes over, capture stopping after the last viewer leaves, memory, persistent profile.
+- Not tested: capture stopping after the last viewer leaves, memory.
