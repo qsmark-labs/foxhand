@@ -13,8 +13,11 @@ sum() { sha256sum "$1" | cut -d' ' -f1; }
 
 "$fixture" >"$work/fixture.log" 2>&1 &
 site=$!
+# `return` wants a terminal, script provides one.
+human_returns() { script -qec "$fox return" /dev/null >/dev/null 2>&1; }
 cleanup() {
-  f return >/dev/null 2>&1 || true
+  [ -z "${loop:-}" ] || kill "$loop" 2>/dev/null || true
+  human_returns || true
   f close >/dev/null 2>&1 || true
   kill "$site" && wait "$site" || true
   rm -rf "$work"
@@ -56,6 +59,7 @@ agent() { f eval "navigator.userAgent.includes('Lightpanda')"; }
 is "script picks lightpanda, login kept" "$(bash "$work/read.sh" "$fox" "$url")" Invoices
 is "the next command stays on lightpanda" "$(agent)" true
 refused "take on lightpanda" f take
+refused "an unknown input mode" f --input-mode humna get url
 refused "an unknown engine" f --engine nope open "$url/invoices"
 f --engine chrome open "$url/invoices" >/dev/null
 is "back on chrome, login kept" "$(f get title)" Invoices
@@ -82,6 +86,11 @@ refused "typing into a missing field" f fill "#none" x
 f --input-mode instant click "#b" >/dev/null
 f open "$url/invoices" >/dev/null
 nonce=$(f get text "#nonce")
+f --engine lightpanda open "$url/invoices" >/dev/null
+f quit >/dev/null
+f open "$url/invoices" >/dev/null
+is "quit forgets the engine too" "$(agent)" false
+nonce=$(f get text "#nonce")
 
 cat >"$work/loop.sh" <<'EOF'
 set -euo pipefail
@@ -91,17 +100,19 @@ bash "$work/loop.sh" "$fox" >"$work/steps" 2>"$work/loop.err" &
 loop=$!
 timeout 20 bash -c "until [ \$(wc -l <'$work/steps') -ge 3 ]; do sleep 0.05; done"
 f take
-note=$(f get value "#note")
 if wait "$loop"; then fail "the script ran on during takeover"; fi
-grep -q 'denied by policy' "$work/loop.err" || fail "the script stopped for another reason: $(cat "$work/loop.err")"
-is "running script stopped, page unchanged after take" "$(f get value "#note")" "$note"
-refused "fill while locked" f fill "#note" x
-refused "eval while locked" f eval "1"
-refused "replacing the lock" f --action-policy=/dev/null fill "#note" x
-refused "engine change while locked" f --engine lightpanda open "$url/invoices"
-refused "close --all while locked" f --session other close --all
+grep -qE 'a human has control|denied by policy' "$work/loop.err" || fail "the script stopped for another reason: $(cat "$work/loop.err")"
+echo "ok   running script stopped"
+for command in 'fill #note x' 'get value #note' snapshot screenshot 'eval 1' close return 'dashboard stop' \
+  '--headed get url' '--engine lightpanda get url' '--action-policy=/dev/null get url'; do
+  # shellcheck disable=SC2086
+  refused "locked: $command" f $command
+done
+refused "locked: close --all from another session" f --session other close --all
+refused "locked: dashboard stop from another session" f --session other dashboard stop
+is "agent-browser itself refuses to read" "$(agent-browser --session default get value "#note" 2>&1 | grep -c 'denied by policy')" 1
 curl -sf http://localhost:4848 >/dev/null || fail "no live page"
-f return
+human_returns
 if curl -sf http://localhost:4848 >/dev/null; then fail "the live page is still served"; fi
 f fill "#note" back >/dev/null
 is "agent works after return" "$(f get value "#note")" back

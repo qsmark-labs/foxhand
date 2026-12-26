@@ -8,20 +8,20 @@ It needs `agent-browser` and Chromium on `PATH`. Build it with `make build`, the
 fox open https://example.com          # any agent-browser command, in a session that keeps its login
 fox download "a.invoice" invoice.pdf  # saves the original file, the page stays open
 fox take                              # the agent is locked out, a human works in the live page
-fox return                            # the agent continues in the same page
+fox return                            # from a terminal: the agent continues in the same page
 fox --engine lightpanda open <url>    # a light engine, until the next close or --engine
 fox handoff "Sign in, please"         # in a script: notify a human, take, wait for the return
 fox close                             # stops the browser; nothing stops it by itself
 ```
 
-- A script is a shell file with `fox` commands. It stops at its next command when a human takes over. With `fox handoff` it asks for the human itself and goes on after `fox return`. [examples/papers.sh](examples/papers.sh) downloads a list of PDFs from many sites this way.
-- The pointer moves and text is typed like by a person: about 2 s for a click in Chromium and 0.1 s for a letter. `--input-mode instant` makes one command fast. Text over 200 characters or with more lines goes in at once, like a paste, and so does `fill` or `type` inside `batch` or with other flags.
+- A script is a shell file with `fox` commands. Every command fails while a human has the page, so a script with `set -e` stops there. With `fox handoff` it asks for the human itself and goes on after `fox return`. [examples/papers.sh](examples/papers.sh) downloads a list of PDFs from many sites this way.
+- The pointer moves and text is typed like by a person: about 2 s for a click in Chromium and 0.1 s for a letter. `--input-mode instant` makes one command fast. Text over 200 characters or with more lines goes in at once, like a paste, and so does `fill` or `type` inside `batch` or `find`, or with other flags.
 - The agent picks the engine with `--engine`, also inside a script. The login moves along, the open page does not. Every engine must be on `PATH`.
   - `chrome` (default) does everything at about 500 MB.
   - `lightpanda` reads, fills forms and downloads attachments at 27 to 66 MB. It fails on a PDF that opens in the tab and cannot be taken over.
 - `--session <name>` keeps logins and pages apart. The default is `default`.
 - State is in `~/.local/share/fox/<session>`, saved logins in `~/.agent-browser`, not encrypted unless `AGENT_BROWSER_ENCRYPTION_KEY` is set.
-- The lock stops an agent that uses `fox`. An agent that calls agent-browser directly or edits the policy file gets around it.
+- During a takeover the agent can neither act nor read, so it does not see a password being typed. The lock stops an agent that uses `fox`. An agent that calls agent-browser directly or edits the policy file gets around it.
 
 ## Start here
 

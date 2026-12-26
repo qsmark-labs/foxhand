@@ -24,7 +24,7 @@ The owner relaxed C01 on 2026-12-26: Go or Rust, no TypeScript or Bun to write.
 
 agent-browser re-reads its `--action-policy` file before every command, and the live view does not pass through that policy.
 
-- Human takes over: `{"default":"deny","allow":["snapshot","get"]}`
+- Human takes over: `{"default":"deny","allow":["url"]}`; the measurements below still allowed `snapshot` and `get`, which would let the agent read a typed password
 - Human returns: `{"default":"allow"}`
 
 Refused while locked: `fill`, `eval`, `open`, `reload`, `tab new`, `press`, `find ... fill`, `download`, `batch`, `close`. `snapshot` and `get` still worked.

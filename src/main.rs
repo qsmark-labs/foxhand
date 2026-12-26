@@ -1,7 +1,7 @@
 //! `fox` runs agent-browser with a kept login, direct PDF downloads and a lock for human takeover.
 
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -10,24 +10,36 @@ use std::time::Duration;
 use std::{env, fs, thread};
 
 const ALLOW: &str = r#"{"default":"allow"}"#;
-const LOCK: &str = r#"{"default":"deny","allow":["snapshot","get"]}"#;
+/// Reading is refused too, because the page may hold a password the human types. `take` needs `url`.
+const LOCK: &str = r#"{"default":"deny","allow":["url"]}"#;
 /// Chromium downloads a PDF instead of showing it in the tab.
 const PREFERENCES: &str = r#"{"plugins":{"always_open_pdf_externally":true}}"#;
 const DASHBOARD: &str = "http://localhost:4848";
 /// The first one is the default.
 const ENGINES: [&str; 2] = ["chrome", "lightpanda"];
-const HUMAN: &str = "human";
+/// The first one is the default.
+const INPUTS: [&str; 3] = ["human", "smooth", "instant"];
 /// Longer text goes in at once, the way a person pastes it.
 const LONGEST_TYPED: usize = 200;
 /// Inputs a person sets with a picker, where typed letters do not work.
 const PICKERS: [&str; 7] = ["color", "date", "datetime-local", "month", "range", "time", "week"];
 /// Flags that would replace what fox sets, the lock included.
-const OWNED: [&str; 6] =
-    ["--action-policy", "--config", "--idle-timeout", "--profile", "--restore", "--session-name"];
+const OWNED: [&str; 10] = [
+    "--action-policy",
+    "--auto-connect",
+    "--cdp",
+    "--config",
+    "--idle-timeout",
+    "--namespace",
+    "--profile",
+    "--restore",
+    "--restore-save",
+    "--session-name",
+];
 const USAGE: &str = "\
 fox [--session <name>] [--engine chrome|lightpanda] [--input-mode human|smooth|instant] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
-fox [--session <name>] return    give the page back to the agent
+fox [--session <name>] return    give the page back to the agent, only from a terminal
 fox [--session <name>] handoff <message>    notify a human, take, and wait for the return";
 
 type Result<T> = std::result::Result<T, String>;
@@ -54,15 +66,9 @@ impl Session {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
             return Err(format!("session name '{name}' may hold only letters, digits, '-' and '_'"));
         }
-        if let Some(engine) = engine.as_deref().filter(|e| !ENGINES.contains(e)) {
-            return Err(format!("engine '{engine}' is not one of: {}", ENGINES.join(", ")));
-        }
-        let mut session = Self {
-            dir: root.join(&name),
-            name,
-            engine: String::new(),
-            input: input.unwrap_or(HUMAN.to_owned()),
-        };
+        let engine = engine.map(|e| one_of(&ENGINES, e)).transpose()?;
+        let input = one_of(&INPUTS, input.unwrap_or(INPUTS[0].to_owned()))?;
+        let mut session = Self { dir: root.join(&name), name, engine: String::new(), input };
         let profile = session.dir.join("profile/Default");
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&profile).map_err(at(&profile))?;
         for (file, text) in [(profile.join("Preferences"), PREFERENCES), (session.policy(), ALLOW)] {
@@ -71,7 +77,7 @@ impl Session {
             }
         }
         if engine.is_some() && session.is_locked()? {
-            return Err(format!("a human has control of: {}", session.name));
+            return Err(held(&session.name));
         }
         let file = session.dir.join("engine");
         session.engine = match fs::read_to_string(&file) {
@@ -85,13 +91,6 @@ impl Session {
             session.engine = engine;
         }
         Ok(session)
-    }
-
-    fn forget_engine(&self) -> Result<()> {
-        match fs::remove_file(self.dir.join("engine")) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(&self.dir)(e)),
-            _ => Ok(()),
-        }
     }
 
     fn policy(&self) -> PathBuf {
@@ -129,6 +128,8 @@ impl Session {
 
     fn run_with(&self, args: &[&str], input: &str) -> Result<String> {
         let mut browser = self.browser();
+        // These change how the answer looks, and fox reads it.
+        browser.env_remove("AGENT_BROWSER_JSON").env_remove("AGENT_BROWSER_CONTENT_BOUNDARIES");
         browser.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = browser.spawn().map_err(not_started)?;
         // A command that does not read its input closes it, so a failed write says nothing.
@@ -147,9 +148,10 @@ impl Session {
         let mut letters = text.chars().map(|c| json(&c.to_string()));
         let first = letters.next().unwrap_or_default();
         let clear = if clear { r#""--clear","# } else { "" };
-        let mut batch = format!(r#"[["type",{},{clear}"--",{first}]"#, json(selector));
+        let selector = json(selector);
+        let mut batch = format!(r#"[["type",{selector},{clear}"--",{first}]"#);
         for letter in letters {
-            batch += &format!(r#",["wait","{}"],["keyboard","type",{letter}]"#, pause());
+            batch += &format!(r#",["wait","{}"],["type",{selector},"--",{letter}]"#, pause());
         }
         self.run_with(&["batch", "--bail"], &(batch + "]"))?;
         println!("✓ Done");
@@ -158,6 +160,25 @@ impl Session {
 
     fn is_picker(&self, selector: &str) -> Result<bool> {
         Ok(PICKERS.contains(&self.run(&["get", "attr", selector, "type"])?.as_str()))
+    }
+
+    /// Hands the command over to agent-browser. Returns only when that fails.
+    fn pass(&self, root: &Path, args: &[String]) -> Result<()> {
+        let command = args.iter().find(|a| !a.starts_with('-')).map_or("", String::as_str);
+        let closes = matches!(command, "close" | "quit" | "exit");
+        let all = closes && args.iter().any(|a| a == "--all");
+        if (all || command == "dashboard") && any_locked(root)? {
+            return Err("a human has control of a session".to_owned());
+        }
+        if closes {
+            for dir in if all { sessions(root)? } else { vec![self.dir.clone()] } {
+                match fs::remove_file(dir.join("engine")) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(&dir)(e)),
+                    _ => {}
+                }
+            }
+        }
+        Err(not_started(self.browser().args(args).exec()))
     }
 
     fn take(&self) -> Result<()> {
@@ -173,7 +194,7 @@ impl Session {
             .and_then(|_| self.run(&["dashboard", "start"]))
             .map_err(|e| format!("session '{}' is locked, but {e}", self.name))?;
         println!("You have control of session '{}': {DASHBOARD}", self.name);
-        println!("Give it back with: fox --session {} return", self.name);
+        println!("Give it back in a terminal with: fox --session {} return", self.name);
         Ok(())
     }
 
@@ -183,7 +204,7 @@ impl Session {
         println!("{message}");
         let note = Command::new("notify-send")
             .args(["--app-name=fox", "--urgency=critical", "--", message])
-            .arg(format!("{DASHBOARD}\nThen run: fox --session {} return", self.name))
+            .arg(format!("{DASHBOARD}\nThen run in a terminal: fox --session {} return", self.name))
             .status();
         if !note.as_ref().is_ok_and(|status| status.success()) {
             eprintln!("fox: no desktop notification was shown: {note:?}");
@@ -199,8 +220,12 @@ impl Session {
     }
 
     fn give_back(&self, root: &Path) -> Result<()> {
+        // An agent runs commands without a terminal, so it does not end the takeover by itself.
+        if !io::stdin().is_terminal() {
+            return Err("only a human gives the page back: run this in a terminal".to_owned());
+        }
         self.set_policy(ALLOW)?;
-        if locked(root)?.is_empty() {
+        if !any_locked(root)? {
             self.run(&["dashboard", "stop"])?;
         }
         println!("The agent has control of session '{}'.", self.name);
@@ -225,6 +250,17 @@ fn json(text: &str) -> String {
     quoted + "\""
 }
 
+fn one_of(known: &[&str], value: String) -> Result<String> {
+    if known.contains(&value.as_str()) {
+        return Ok(value);
+    }
+    Err(format!("'{value}' is not one of: {}", known.join(", ")))
+}
+
+fn held(session: &str) -> String {
+    format!("a human has control of session '{session}'")
+}
+
 fn is_typed(text: &str) -> bool {
     !text.is_empty() && text.chars().count() <= LONGEST_TYPED && !text.contains(char::is_control)
 }
@@ -237,16 +273,15 @@ fn not_started(e: io::Error) -> String {
     format!("agent-browser did not start: {e}. Is it on PATH?")
 }
 
-/// Names of the sessions a human holds.
-fn locked(root: &Path) -> Result<Vec<String>> {
-    let mut names = Vec::new();
-    for entry in fs::read_dir(root).map_err(at(root))? {
-        let entry = entry.map_err(at(root))?;
-        if fs::read_to_string(entry.path().join("policy.json")).is_ok_and(|text| text == LOCK) {
-            names.push(entry.file_name().to_string_lossy().into_owned());
-        }
-    }
-    Ok(names)
+/// The folders of all sessions.
+fn sessions(root: &Path) -> Result<Vec<PathBuf>> {
+    let entries = fs::read_dir(root).map_err(at(root))?;
+    entries.map(|entry| Ok(entry.map_err(at(root))?.path())).collect()
+}
+
+fn any_locked(root: &Path) -> Result<bool> {
+    let is_locked = |dir: &PathBuf| fs::read_to_string(dir.join("policy.json")).is_ok_and(|p| p == LOCK);
+    Ok(sessions(root)?.iter().any(is_locked))
 }
 
 /// Takes out the flags fox handles and refuses the ones it owns.
@@ -296,24 +331,15 @@ fn run() -> Result<()> {
         ["return"] => session.give_back(&root),
         ["handoff", message] => session.handoff(message),
         ["take" | "return" | "handoff", ..] => Err(USAGE.to_owned()),
+        _ if session.is_locked()? => Err(held(&session.name)),
+        [_, _, text] if text.starts_with('-') => session.pass(&root, &args),
         [command @ ("fill" | "type"), selector, text]
         | [command @ ("fill" | "type"), selector, "--", text]
-            if session.input == HUMAN && is_typed(text) && !session.is_picker(selector)? =>
+            if session.input == INPUTS[0] && is_typed(text) && !session.is_picker(selector)? =>
         {
             session.type_by_hand(selector, text, command == "fill")
         }
-        _ => {
-            if args.iter().any(|a| a == "--all") {
-                let held = locked(&root)?;
-                if !held.is_empty() {
-                    return Err(format!("a human has control of: {}", held.join(", ")));
-                }
-            }
-            if args[0] == "close" && !locked(&root)?.contains(&session.name) {
-                session.forget_engine()?;
-            }
-            Err(not_started(session.browser().args(&args).exec()))
-        }
+        _ => session.pass(&root, &args),
     }
 }
 

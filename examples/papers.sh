@@ -14,12 +14,15 @@ for paper in "${papers[@]}"; do
   esac
 done
 mkdir -p "$dir"
-new=$(mktemp "$dir/.new.XXXXXX")
-trap 'rm -f "$new"; fox close >/dev/null 2>&1' EXIT
+# Fails here when a human still has the session of an earlier run.
+fox close >/dev/null
+new=$(mktemp -d "$dir/.new.XXXXXX")
+# The return matters after Ctrl-C during a handoff.
+trap 'rm -rf "$new"; fox return >/dev/null 2>&1; fox close >/dev/null 2>&1' EXIT
 
 download() { # file, url, button
-  fox open "$2" >/dev/null 2>&1 && fox download "$3" "$new" >/dev/null 2>&1 &&
-    [ "$(head -c 5 "$new")" = "%PDF-" ] && mv -fT -- "$new" "$dir/$1" && echo "saved  $1"
+  fox open "$2" >/dev/null 2>&1 && fox download "$3" "$new/pdf" >/dev/null 2>&1 &&
+    [ "$(head -c 5 "$new/pdf")" = "%PDF-" ] && mv -fT -- "$new/pdf" "$dir/$1" && echo "saved  $1"
 }
 site() { cut -d/ -f3 <<<"$1"; }
 

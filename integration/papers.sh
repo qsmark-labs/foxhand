@@ -12,12 +12,13 @@ chmod +x "$work/bin/notify-send"
 export HOME=$work PATH=$work/bin:$PATH
 fail() { echo "FAIL $*" >&2; exit 1; }
 is() { [ "$2" = "$3" ] || fail "$1: got '$2', want '$3'"; echo "ok   $1"; }
-paper() { fox --session papers "$@" 2>/dev/null; }
+# `return` wants a terminal, script provides one.
+human_returns() { script -qec "fox --session papers return" /dev/null >/dev/null 2>&1; }
 
 "$fixture" >"$work/fixture.log" 2>&1 &
 site=$!
 cleanup() {
-  fox --session papers return >/dev/null 2>&1 || true
+  human_returns || true
   fox --session papers close >/dev/null 2>&1 || true
   fox --session human close >/dev/null 2>&1 || true
   kill "$site" ${run:+"$run"} 2>/dev/null || true
@@ -42,23 +43,22 @@ echo "ok   a name outside the directory is refused"
 run=$!
 timeout 80 bash -c "until grep -qs 'did not give' '$work/notes'; do sleep 0.1; done" || fail "no handoff: $(cat "$work/log")"
 is "public papers came without a human" "$(cd "$work/out" && echo *.pdf)" "attachment.pdf tab.pdf"
-if paper click "#signin"; then fail "the script side can act during the handoff"; fi
+if fox --session papers get text body 2>/dev/null; then fail "the agent can read during the handoff"; fi
+if fox --session papers return 2>/dev/null; then fail "the agent can end the handoff"; fi
 
 # The human: a click sent from the live page, over the same socket the live page uses.
 curl -sSf --retry 20 --retry-connrefused --retry-delay 1 http://localhost:4848 >/dev/null
-box=$(paper get box "#signin" --json | jq -c '.data | {x: (.x + .width / 2), y: (.y + .height / 2)}')
 fox --session human open http://localhost:4848 >/dev/null 2>&1
 fox --session human eval "(async () => {
   const {port} = (await (await fetch('/api/sessions')).json()).find((s) => s.session === 'papers');
   const socket = new WebSocket('/api/session/' + port + '/stream');
   await new Promise((done, bad) => { socket.onopen = done; socket.onerror = () => bad(new Error('socket')); });
   for (const eventType of ['mousePressed', 'mouseReleased'])
-    socket.send(JSON.stringify({type: 'input_mouse', eventType, button: 'left', clickCount: 1, ...$box}));
+    socket.send(JSON.stringify({type: 'input_mouse', eventType, button: 'left', clickCount: 1, x: 20, y: 20}));
   await new Promise((done) => setTimeout(done, 500));
 })()" >"$work/human" 2>&1 || fail "the live page: $(cat "$work/human")"
-is "the human signed in through the live view" "$(paper get title)" Invoices
 kill -0 "$run" || fail "the script did not wait for the human"
-fox --session papers return >/dev/null
+human_returns
 
 if wait "$run"; then fail "the script hid the broken paper"; fi
 for file in attachment tab member-1 member-2; do
