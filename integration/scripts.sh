@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Usage: integration/scripts.sh <fox> <fixture>. Runs Rhai scripts, one with a login done through the live view.
+set -euo pipefail
+fox=$(realpath "$1") fixture=$(realpath "$2") script=$(realpath "$(dirname "$0")/../examples/papers.rhai")
+work=$(mktemp -d)
+unset DISPLAY WAYLAND_DISPLAY XDG_DATA_HOME AGENT_BROWSER_SESSION
+mkdir "$work/bin"
+ln -s "$fox" "$work/bin/fox"
+# Records the desktop notification instead of showing it.
+printf '#!/bin/sh\necho "$@" >>"%s/notes"\n' "$work" >"$work/bin/notify-send"
+chmod +x "$work/bin/notify-send"
+export HOME=$work PATH=$work/bin:$PATH
+fail() { echo "FAIL $*" >&2; exit 1; }
+is() { [ "$2" = "$3" ] || fail "$1: got '$2', want '$3'"; echo "ok   $1"; }
+# `return` wants a terminal, script provides one.
+human_returns() { script -qec "fox --session ${1:-papers} return" /dev/null >/dev/null 2>&1; }
+
+"$fixture" >"$work/fixture.log" 2>&1 &
+site=$!
+cleanup() {
+  human_returns || true
+  fox --session papers close >/dev/null 2>&1 || true
+  human_returns loop || true
+  fox --session loop close >/dev/null 2>&1 || true
+  fox --session human close >/dev/null 2>&1 || true
+  kill "$site" ${run:+"$run"} 2>/dev/null || true
+  wait || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+timeout 10 bash -c "until grep -q sha256 '$work/fixture.log'; do sleep 0.05; done"
+url=$(sed -n 's/^url=\([^ ]*\).*/\1/p' "$work/fixture.log")
+want=$(sed -n 's/.*sha256=//p' "$work/fixture.log")
+
+cat >"$work/api.rhai" <<'EOF'
+let page = open(`${args[0]}/login`, "lightpanda");
+page.fill("#user", "tester");
+page.click("#signin");
+page.wait("#month");
+open(`${args[0]}/invoices`, "chrome");
+page.fill("#month", args[1]);
+page.click("#search");
+page.wait(".result");
+let seen = page.js("({n: [1, 2], text: document.querySelector('.result').textContent})");
+print(`${page.title()} | ${page.text(".result")} | ${page.value("#month")} | ${seen.n[1] + 1} | ${seen.text}`);
+print(page.run(["get", "count", "input"]));
+try { page.click("#none"); } catch (error) { print("caught"); }
+EOF
+is "script calls, engine change with the login kept" "$(fox --input-mode instant run "$work/api.rhai" "$url" --engine 2>/dev/null)" \
+  "Invoices | Invoice --engine | --engine | 3 | Invoice --engine
+2
+caught"
+browser_of() { pgrep -f "$work/.local/share/fox/$1/profile" >/dev/null; }
+if browser_of api; then fail "the script left its browser running"; fi
+echo "ok   the browser is closed at the end"
+
+cat >"$work/loop.rhai" <<'EOF'
+let page = open(args[0]);
+for i in 0..1000 { try { page.title(); print(i); } catch (error) { print("swallowed"); } }
+EOF
+start_loop() {
+  fox run "$work/loop.rhai" "$url/login" >"$work/steps" 2>"$work/loop.err" &
+  run=$!
+  timeout 20 bash -c "until grep -qs 2 '$work/steps'; do sleep 0.05; done"
+}
+start_loop
+fox --session loop take >/dev/null
+if wait "$run"; then fail "the script ran on during takeover"; fi
+if grep -q swallowed "$work/steps"; then fail "catch swallowed the takeover"; fi
+browser_of loop || fail "the script closed the browser of the human"
+echo "ok   a takeover ends the script past catch, the page stays"
+if fox run "$work/loop.rhai" "$url/login" 2>/dev/null; then fail "a script started during a takeover"; fi
+human_returns loop
+start_loop
+kill "$run"
+if wait "$run"; then fail "a stopped script reported success"; fi
+if browser_of loop; then fail "a stopped script left its browser running"; fi
+echo "ok   a stopped script closes its browser"
+echo 'open(args[0]).handoff("wait"); print("went on");' >"$work/wait.rhai"
+fox --session loop run "$work/wait.rhai" "$url/login" >"$work/steps" 2>&1 &
+run=$!
+timeout 20 bash -c "until grep -qs '^--app-name.*wait' '$work/notes'; do sleep 0.05; done"
+kill "$run"
+if wait "$run"; then fail "a handoff stopped by a signal reported success"; fi
+if browser_of loop || curl -sf http://localhost:4848 >/dev/null; then fail "a stopped handoff left something running"; fi
+fox --session loop get url >/dev/null 2>&1 || fail "a stopped handoff left the session locked"
+fox --session loop close >/dev/null 2>&1
+echo "ok   a stopped handoff cleans up"
+
+printf 'file\turl\tbutton\n' >"$work/list.tsv"
+for kind in attachment tab member-1 member-2 broken; do
+  printf '%s.pdf\t%s/paper/%s\t#pdf\n' "$kind" "$url" "$kind"
+done >>"$work/list.tsv"
+
+printf 'file\turl\tbutton\n../escape.pdf\t%s/paper/attachment\t#pdf\n' "$url" >"$work/bad.tsv"
+if "$script" "$work/bad.tsv" "$work/out" 2>/dev/null; then fail "a name outside the directory was accepted"; fi
+[ ! -e "$work/escape.pdf" ] || fail "a file was written outside the directory"
+echo "ok   a name outside the directory is refused"
+
+"$script" "$work/list.tsv" "$work/out" >"$work/log" 2>&1 &
+run=$!
+timeout 80 bash -c "until grep -qs 'did not give' '$work/notes'; do sleep 0.1; done" || fail "no handoff: $(cat "$work/log")"
+is "public papers came without a human" "$(cd "$work/out" && echo *.pdf)" "attachment.pdf tab.pdf"
+if fox --session papers get text body 2>/dev/null; then fail "the agent can read during the handoff"; fi
+if fox --session papers return 2>/dev/null; then fail "the agent can end the handoff"; fi
+
+# The human: a click sent from the live page, over the same socket the live page uses.
+curl -sSf --retry 20 --retry-connrefused --retry-delay 1 http://localhost:4848 >/dev/null
+fox --session human open http://localhost:4848 >/dev/null 2>&1
+fox --session human eval "(async () => {
+  const {port} = (await (await fetch('/api/sessions')).json()).find((s) => s.session === 'papers');
+  const socket = new WebSocket('/api/session/' + port + '/stream');
+  await new Promise((done, bad) => { socket.onopen = done; socket.onerror = () => bad(new Error('socket')); });
+  for (const eventType of ['mousePressed', 'mouseReleased'])
+    socket.send(JSON.stringify({type: 'input_mouse', eventType, button: 'left', clickCount: 1, x: 20, y: 20}));
+  await new Promise((done) => setTimeout(done, 500));
+})()" >"$work/human" 2>&1 || fail "the live page: $(cat "$work/human")"
+kill -0 "$run" || fail "the script did not wait for the human"
+human_returns
+
+if wait "$run"; then fail "the script hid the broken paper"; fi
+for file in attachment tab member-1 member-2; do
+  is "$file" "$(sha256sum "$work/out/$file.pdf" | cut -d' ' -f1)" "$want"
+done
+is "one handoff for the site" "$(grep -c "did not give" "$work/notes")" 1
+grep -q '^fox: .*missing: .*broken.pdf' "$work/log" || fail "the broken paper is not named: $(cat "$work/log")"
+is "summary" "$(grep " papers are in " "$work/log")" "4 of 5 papers are in $work/out"
+run=

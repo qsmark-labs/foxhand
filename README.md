@@ -14,7 +14,7 @@ fox handoff "Sign in, please"         # in a script: notify a human, take, wait 
 fox close                             # stops the browser; nothing stops it by itself
 ```
 
-- A script is a shell file with `fox` commands. Every command fails while a human has the page, so a script with `set -e` stops there. With `fox handoff` it asks for the human itself and goes on after `fox return`. [examples/papers.sh](examples/papers.sh) downloads a list of PDFs from many sites this way.
+- Every command exits with 0 or prints the reason and exits with 1, so shell scripts work. Every command fails while a human has the page.
 - The pointer moves and text is typed like by a person: about 2 s for a click in Chromium and 0.1 s for a letter. `--input-mode instant` makes one command fast. Text over 200 characters or with more lines goes in at once, like a paste, and so does `fill` or `type` inside `batch` or `find`, or with other flags.
 - The agent picks the engine with `--engine`, also inside a script. The login moves along, the open page does not. Every engine must be on `PATH`.
   - `chrome` (default) does everything at about 500 MB.
@@ -22,6 +22,35 @@ fox close                             # stops the browser; nothing stops it by i
 - `--session <name>` keeps logins and pages apart. The default is `default`.
 - State is in `~/.local/share/fox/<session>`, saved logins in `~/.agent-browser`, not encrypted unless `AGENT_BROWSER_ENCRYPTION_KEY` is set.
 - During a takeover the agent can neither act nor read, so it does not see a password being typed. The lock stops an agent that uses `fox`. An agent that calls agent-browser directly or edits the policy file gets around it.
+
+## Scripts
+
+`fox run <file.rhai> [argument]...` runs a [Rhai](https://rhai.rs/book) script. With `#!/usr/bin/env -S fox run` in the first line the file runs by itself. [examples/papers.rhai](examples/papers.rhai) downloads a list of PDFs from many sites and asks a human for the logins.
+
+```js
+let page = open("https://example.com/login");
+page.fill("#user", args[0]);
+page.click("#signin");
+try { page.download("#invoice", "invoice.pdf"); }
+catch (error) { page.handoff(`Sign in, please: ${error}`); }
+```
+
+| Call | Does |
+|---|---|
+| `open(url)`, `open(url, engine)` | opens the page, on `"chrome"` or `"lightpanda"` |
+| `page.click(selector)`, `page.fill(selector, text)`, `page.press(key)` | act |
+| `page.wait(selector)`, `page.wait(milliseconds)` | wait |
+| `page.title()`, `page.url()`, `page.text(selector)`, `page.value(selector)`, `page.snapshot()` | return text |
+| `page.js(code)` | runs JavaScript in the page and returns its value |
+| `page.download(selector, file)` | clicks and saves the whole file or nothing; a `.pdf` name takes only a PDF |
+| `page.screenshot(file)` | saves a picture |
+| `page.handoff(message)` | asks a human and waits for the return |
+| `page.run(["scroll", "down"])` | any other agent-browser command, returns what it prints |
+| `args`, `read_tsv(file)`, `exists(file)` | arguments, a table whose first line names the columns, a check for a file |
+
+- A failed call throws, `catch` gets the reason. A human who runs `fox take` ends the script, past any `catch`.
+- A script has its own session named like its file, so its logins are kept for the next run. `--session` picks another one.
+- The browser is closed at the end of the script, also after an error or Ctrl-C. Only a human who took over keeps it.
 
 ## Start here
 

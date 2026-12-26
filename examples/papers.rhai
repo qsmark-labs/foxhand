@@ -1,0 +1,47 @@
+#!/usr/bin/env -S fox run
+// Usage: papers.rhai <list.tsv> <directory>
+// Downloads the PDFs of a list with the columns file, url and button (the selector of the download button).
+// Runs alone first. Then it asks a human once per site that failed, and tries that site again.
+// Run it again to continue: files that are already there are skipped.
+
+fn fetch(paper, dir) {
+    try {
+        open(paper.url).download(paper.button, `${dir}/${paper.file}`);
+        print(`saved  ${paper.file}`);
+        return true;
+    } catch (error) {
+        print(`failed ${paper.file}: ${error}`);
+        return false;
+    }
+}
+
+let papers = read_tsv(args[0]);
+let dir = args[1];
+
+// The names may come from web pages, so none may point outside the directory.
+for paper in papers {
+    if paper.file.contains("/") { throw `bad file name: ${paper.file}`; }
+}
+
+let failed = [];
+for paper in papers {
+    if !exists(`${dir}/${paper.file}`) && !fetch(paper, dir) { failed.push(paper); }
+}
+
+let asked = [];
+let missing = [];
+for paper in failed {
+    let site = paper.url.split("/")[2];
+    if !(site in asked) {
+        asked.push(site);
+        try {
+            open(paper.url).handoff(`${site} did not give ${paper.file}. Sign in there if it asks.`);
+        } catch (error) {
+            print(`${site}: ${error}`);
+        }
+    }
+    if !fetch(paper, dir) { missing.push(paper.file); }
+}
+
+print(`${papers.len() - missing.len()} of ${papers.len()} papers are in ${dir}`);
+if missing.len() > 0 { throw `missing: ${missing}`; }
