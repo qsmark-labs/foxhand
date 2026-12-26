@@ -5,7 +5,7 @@ As of 2026-12-26: research is upstream documentation, not executed tests. F00 ra
 | Task | State | Evidence |
 |---|---|---|
 | F00 | DONE, route B approved | [selection.md](selection.md) |
-| `fox` command | DONE, `make integration` passes | [integration/fox.sh](../integration/fox.sh) |
+| `fox` command | DONE, `make integration` passes | [fox.sh](../integration/fox.sh), [papers.sh](../integration/papers.sh) |
 | U00 | NOT_STARTED | interface contract only |
 | S00–S06 | NOT_STARTED | detailed acceptance specification only |
 

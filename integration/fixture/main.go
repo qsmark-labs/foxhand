@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 )
 
@@ -82,6 +83,23 @@ func main() {
 	http.HandleFunc("GET /invoices", gated(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintf(w, page, rand.Text()) }))
 	http.HandleFunc("GET /attachment", gated(send(`attachment; filename="invoice.pdf"`)))
 	http.HandleFunc("GET /inline", gated(send("inline")))
+	http.HandleFunc("GET /public", send(`attachment; filename="paper.pdf"`))
+	http.HandleFunc("GET /public-inline", send("inline"))
+	http.HandleFunc("GET /paper/{kind}", func(w http.ResponseWriter, r *http.Request) {
+		kind, body := r.PathValue("kind"), "The download is gone."
+		switch {
+		case kind == "attachment":
+			body = `<a id=pdf href="/public">Download PDF</a>`
+		case kind == "tab":
+			body = `<a id=pdf href="/public-inline" target=_blank>View PDF</a>`
+		case strings.HasPrefix(kind, "member"):
+			body = `<form method=post action=/login><button id=signin>Sign in to download</button></form>`
+			if c, err := r.Cookie("sid"); err == nil && c.Value == cookie {
+				body = `<a id=pdf href="/attachment">Download PDF</a>`
+			}
+		}
+		fmt.Fprint(w, "<!doctype html><title>Paper</title>", body)
+	})
 	http.HandleFunc("POST /event", func(w http.ResponseWriter, r *http.Request) {
 		var e json.RawMessage
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&e); err != nil {

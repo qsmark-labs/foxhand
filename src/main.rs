@@ -5,7 +5,8 @@ use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::{env, fs};
+use std::time::Duration;
+use std::{env, fs, thread};
 
 const ALLOW: &str = r#"{"default":"allow"}"#;
 const LOCK: &str = r#"{"default":"deny","allow":["snapshot","get"]}"#;
@@ -20,7 +21,8 @@ const OWNED: [&str; 6] =
 const USAGE: &str = "\
 fox [--session <name>] [--engine chrome|lightpanda|obscura] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
-fox [--session <name>] return    give the page back to the agent";
+fox [--session <name>] return    give the page back to the agent
+fox [--session <name>] handoff <message>    notify a human, take, and wait for the return";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -55,8 +57,7 @@ impl Session {
                 fs::write(&file, text).map_err(at(&file))?;
             }
         }
-        let locked = fs::read_to_string(session.policy()).map_err(at(&session.policy()))? == LOCK;
-        if locked && engine.is_some() {
+        if engine.is_some() && session.is_locked()? {
             return Err(format!("a human has control of: {}", session.name));
         }
         let file = session.dir.join("engine");
@@ -133,6 +134,27 @@ impl Session {
         Ok(())
     }
 
+    /// For scripts: blocks until a human runs `fox return`, however long that takes.
+    fn handoff(&self, message: &str) -> Result<()> {
+        self.take()?;
+        println!("{message}");
+        let note = Command::new("notify-send")
+            .args(["--app-name=fox", "--urgency=critical", "--", message])
+            .arg(format!("{DASHBOARD}\nThen run: fox --session {} return", self.name))
+            .status();
+        if !note.as_ref().is_ok_and(|status| status.success()) {
+            eprintln!("fox: no desktop notification was shown: {note:?}");
+        }
+        while self.is_locked()? {
+            thread::sleep(Duration::from_millis(500));
+        }
+        Ok(())
+    }
+
+    fn is_locked(&self) -> Result<bool> {
+        Ok(fs::read_to_string(self.policy()).map_err(at(&self.policy()))? == LOCK)
+    }
+
     fn give_back(&self, root: &Path) -> Result<()> {
         self.set_policy(ALLOW)?;
         if locked(root)?.is_empty() {
@@ -202,7 +224,8 @@ fn run() -> Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["take"] => session.take(),
         ["return"] => session.give_back(&root),
-        ["take" | "return", ..] => Err(USAGE.to_owned()),
+        ["handoff", message] => session.handoff(message),
+        ["take" | "return" | "handoff", ..] => Err(USAGE.to_owned()),
         _ => {
             if args.iter().any(|a| a == "--all") {
                 let held = locked(&root)?;
