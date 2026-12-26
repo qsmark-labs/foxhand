@@ -15,6 +15,7 @@ fox close                             # stops the browser; nothing stops it by i
 ```
 
 - A script is a shell file with `fox` commands. It stops at its next command when a human takes over. With `fox handoff` it asks for the human itself and goes on after `fox return`. [examples/papers.sh](examples/papers.sh) downloads a list of PDFs from many sites this way.
+- The pointer moves and text is typed like by a person: about 2 s for a click in Chromium and 0.1 s for a letter. `--input-mode instant` makes one command fast. Text over 200 characters or with more lines goes in at once, like a paste, and so does `fill` or `type` inside `batch` or with other flags.
 - The agent picks the engine with `--engine`, also inside a script. The login moves along, the open page does not. Every engine must be on `PATH`.
   - `chrome` (default) does everything at about 500 MB.
   - `lightpanda` reads, fills forms and downloads attachments at 27 to 66 MB. It fails on a PDF that opens in the tab and cannot be taken over.

@@ -60,6 +60,27 @@ refused "an unknown engine" f --engine nope open "$url/invoices"
 f --engine chrome open "$url/invoices" >/dev/null
 is "back on chrome, login kept" "$(f get title)" Invoices
 is "chrome is used" "$(agent)" false
+
+# Input like a person: a pointer path and uneven letters.
+f open 'data:text/html,<input id=t value=old><input id=d type=date><textarea id=a></textarea>
+  <button id=b style="position:absolute;left:600px;top:400px">x</button><script>
+  moves = 0; at = []; b.onclick = () => done = moves; onmousemove = () => moves++;
+  t.oninput = () => at.push(performance.now())</script>' >/dev/null
+f click "#b" >/dev/null
+is "the pointer travels to a click" "$(f eval "done > 10")" true
+text='Žluťoučký "kůň" \ --x'
+f fill "#t" "$text" >/dev/null
+is "typed text" "$(f get value "#t")" "$text"
+is "letters come one by one, unevenly" "$(f eval "new Set(at.slice(1).map((t, i) => Math.round((t - at[i]) / 10))).size > 3 && at.length >= ${#text}")" true
+f type "#t" -- --engine >/dev/null
+is "type adds text, also text like a flag" "$(f get value "#t")" "$text--engine"
+f fill "#d" 2026-12-26 >/dev/null
+is "a date field" "$(f get value "#d")" 2026-12-26
+f fill "#a" $'two\nlines' >/dev/null
+is "text with more lines" "$(f get value "#a")" $'two\nlines'
+refused "typing into a missing field" f fill "#none" x
+f --input-mode instant click "#b" >/dev/null
+f open "$url/invoices" >/dev/null
 nonce=$(f get text "#nonce")
 
 cat >"$work/loop.sh" <<'EOF'
