@@ -1,12 +1,18 @@
 #!/usr/bin/env -S fox run
 // Usage: papers.rhai <list.tsv> <directory>
-// Downloads the PDFs of a list with the columns file, url and button (the selector of the download button).
+// Downloads the PDFs of a list with the columns file, url, before and button.
+// button is the selector of the download button, before is one to click first, such as a cookie banner, or empty.
 // Runs alone first. Then it asks a human once per site that failed, and tries that site again.
 // Run it again to continue: files that are already there are skipped.
 
 fn fetch(paper, dir) {
     try {
-        open(paper.url).download(paper.button, `${dir}/${paper.file}`);
+        let page = open(paper.url);
+        if paper.before != "" {
+            // A banner that was answered before does not come back.
+            try { page.click(paper.before); } catch { }
+        }
+        page.download(paper.button, `${dir}/${paper.file}`);
         print(`saved  ${paper.file}`);
         return true;
     } catch (error) {

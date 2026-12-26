@@ -90,6 +90,9 @@ func main() {
 		switch {
 		case kind == "attachment":
 			body = `<a id=pdf href="/public">Download PDF</a>`
+		case kind == "covered":
+			body = `<a id=pdf href="/public">Download PDF</a><div style="position:fixed;inset:0;background:white">
+				<button id=accept onclick="this.parentElement.remove()">Accept cookies</button></div>`
 		case kind == "tab":
 			body = `<a id=pdf href="/public-inline" target=_blank>View PDF</a>`
 		case strings.HasPrefix(kind, "member"):

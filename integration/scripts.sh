@@ -116,14 +116,14 @@ echo "ok   a stopped handoff cleans up"
 if browser_of loop; then fail "a closed output left the browser running"; fi
 echo "ok   a closed output ends the script and its browser"
 
-printf 'file\turl\tbutton\n' >"$work/list.tsv"
-for kind in attachment tab member-1 member-2 broken; do
-  printf '%s.pdf\t%s/paper/%s\t#pdf\n' "$kind" "$url" "$kind"
+printf 'file\turl\tbefore\tbutton\n' >"$work/list.tsv"
+for kind in attachment covered tab member-1 member-2 broken; do
+  printf '%s.pdf\t%s/paper/%s\t#accept\t#pdf\n' "$kind" "$url" "$kind"
 done >>"$work/list.tsv"
 
-printf 'file\turl\tbutton\n../escape.pdf\t%s/paper/attachment\t#pdf\n' "$url" >"$work/bad.tsv"
-printf 'file\turl\tbutton\na.pdf\tx\ty\na.pdf\tx\ty\n' >"$work/twice.tsv"
-printf 'file\turl\tbutton\n\tx\ty\n' >"$work/empty.tsv"
+printf 'file\turl\tbefore\tbutton\n../escape.pdf\t%s/paper/attachment\t\t#pdf\n' "$url" >"$work/bad.tsv"
+printf 'file\turl\tbefore\tbutton\na.pdf\tx\t\ty\na.pdf\tx\t\ty\n' >"$work/twice.tsv"
+printf 'file\turl\tbefore\tbutton\n\tx\t\ty\n' >"$work/empty.tsv"
 for list in twice empty; do
   if "$script" "$work/$list.tsv" "$work/out" >/dev/null 2>&1; then fail "$list names were accepted"; fi
 done
@@ -134,7 +134,7 @@ echo "ok   a name outside the directory is refused"
 "$script" "$work/list.tsv" "$work/out" >"$work/log" 2>&1 &
 run=$!
 timeout 80 bash -c "until grep -qs 'did not give' '$work/notes'; do sleep 0.1; done" || fail "no handoff: $(cat "$work/log")"
-is "public papers came without a human" "$(cd "$work/out" && echo *.pdf)" "attachment.pdf tab.pdf"
+is "public papers came without a human" "$(cd "$work/out" && echo *.pdf)" "attachment.pdf covered.pdf tab.pdf"
 if fox --session papers get text body 2>/dev/null; then fail "the agent can read during the handoff"; fi
 if fox --session papers return 2>/dev/null; then fail "the agent can end the handoff"; fi
 
@@ -153,10 +153,10 @@ kill -0 "$run" || fail "the script did not wait for the human"
 human_returns
 
 if wait "$run"; then fail "the script hid the broken paper"; fi
-for file in attachment tab member-1 member-2; do
+for file in attachment covered tab member-1 member-2; do
   is "$file" "$(sha256sum "$work/out/$file.pdf" | cut -d' ' -f1)" "$want"
 done
 is "one handoff for the site" "$(grep -c "did not give" "$work/notes")" 1
 grep -q '^fox: .*missing: .*broken.pdf' "$work/log" || fail "the broken paper is not named: $(cat "$work/log")"
-is "summary" "$(grep " papers are in " "$work/log")" "4 of 5 papers are in $work/out"
+is "summary" "$(grep " papers are in " "$work/log")" "5 of 6 papers are in $work/out"
 run=

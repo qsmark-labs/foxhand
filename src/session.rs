@@ -13,9 +13,10 @@ use std::{fs, thread};
 use crate::Result;
 
 const ALLOW: &str = r#"{"default":"allow"}"#;
-/// Reading is refused too, because the page may hold a password the human types. fox itself needs `url`
-/// to take and `close` to end a handoff.
-const LOCK: &str = r#"{"default":"deny","allow":["url","close"]}"#;
+/// Reading is refused too, because the page may hold a password the human types. `take` needs `url`.
+const LOCK: &str = r#"{"default":"deny","allow":["url"]}"#;
+/// Ends a stopped handoff: the page is closed before anybody can read it.
+const CLOSING: &str = r#"{"default":"deny","allow":["close"]}"#;
 /// Chromium downloads a PDF instead of showing it in the tab.
 const PREFERENCES: &str = r#"{"plugins":{"always_open_pdf_externally":true}}"#;
 /// Flags that would replace what fox sets, the lock included.
@@ -218,10 +219,9 @@ impl Session {
 
     /// Keeps a command from reaching the page of a human in another session, and tracks closing.
     fn prepare(&self, words: &[&str]) -> Result<()> {
-        let command = words.iter().find(|a| !a.starts_with('-')).map_or("", |a| *a);
-        let closes = matches!(command, "close" | "quit" | "exit");
+        let closes = words.iter().any(|word| matches!(*word, "close" | "quit" | "exit"));
         let all = closes && words.contains(&"--all");
-        if (all || command == "dashboard") && any_locked(self.root())? {
+        if (all || words.contains(&"dashboard")) && any_locked(self.root())? {
             return Err("a human has control of a session".to_owned());
         }
         if closes {
@@ -274,7 +274,7 @@ impl Session {
         }
         while self.is_locked()? {
             if STOPPED.load(Ordering::Relaxed) {
-                // Closed before it is unlocked, so nobody reads what the human typed.
+                self.set_policy(CLOSING)?;
                 self.close()?;
                 self.unlock()?;
                 return Err("stopped".to_owned());
