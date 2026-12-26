@@ -7,7 +7,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use session::{Session, say};
+use session::{Session, say, stop_on_signal};
 
 /// Flags that would replace what fox sets, the lock included.
 const OWNED: [&str; 10] = [
@@ -91,13 +91,20 @@ fn run() -> Result<()> {
         (None, ["run", file, ..]) => name_of(file),
         _ => env::var("AGENT_BROWSER_SESSION").unwrap_or("default".to_owned()),
     };
+    if let ["run", file, params @ ..] = &words[..] {
+        stop_on_signal()?;
+        // The script takes the engine only once the session is its own.
+        return script::run(Session::open(&root, name, None, input)?, engine, file, params);
+    }
     let session = Session::open(&root, name, engine, input)?;
     match words[..] {
         ["take"] => session.take(),
         ["return"] => session.give_back(),
-        ["handoff", message] => session.handoff(message),
+        ["handoff", message] => {
+            stop_on_signal()?;
+            session.handoff(message)
+        }
         ["take" | "return" | "handoff", ..] => Err(USAGE.to_owned()),
-        ["run", file, ref params @ ..] => script::run(session, file, params),
         ["run"] => Err(USAGE.to_owned()),
         _ => {
             session.refuse_locked()?;

@@ -93,6 +93,8 @@ for command in 'fill #note x' 'get value #note' snapshot screenshot 'eval 1' clo
 done
 refused "locked: close --all from another session" f --session other close --all
 refused "locked: dashboard stop from another session" f --session other dashboard stop
+refused "locked: batch from another session" f --session other batch "close --all"
+refused "locked: the live page from another session" f --session other open http://localhost:4848
 is "agent-browser itself refuses to read" "$(agent-browser --session default get value "#note" 2>&1 | grep -c 'denied by policy')" 1
 curl -sf http://localhost:4848 >/dev/null || fail "no live page"
 human_returns default

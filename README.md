@@ -1,5 +1,11 @@
 # FOX
 
+## Why it exists
+
+Agents drive a browser well until a page needs a login, a file, or the same steps two hundred times. FOX keeps the login, saves the original file from the page that is open, and runs the steps again as a script without an agent. When only a human can go on, it hands over the same live page and waits. It starts no window and uses a light engine where that is enough.
+
+## Use
+
 `fox` is a small Rust command on top of stock [agent-browser](https://github.com/vercel-labs/agent-browser) 0.45.1. The rest of the specification is not built.
 
 It needs `agent-browser` and Chromium on `PATH`. Build it with `make build`, the result is `dist/fox`.
@@ -21,7 +27,7 @@ fox close                             # stops the browser; nothing stops it by i
   - `lightpanda` reads, fills forms and downloads attachments at 27 to 66 MB. It fails on a PDF that opens in the tab and cannot be taken over.
 - `--session <name>` keeps logins and pages apart. The default is `default`.
 - State is in `~/.local/share/fox/<session>`, saved logins in `~/.agent-browser`, not encrypted unless `AGENT_BROWSER_ENCRYPTION_KEY` is set.
-- During a takeover the agent can neither act nor read, so it does not see a password being typed. The lock stops an agent that uses `fox`. An agent that calls agent-browser directly or edits the policy file gets around it.
+- During a takeover the agent can neither act nor read, so it does not see a password being typed. Other sessions go on, but not with `batch`, `dashboard`, `close --all` or an address on port 4848, which is the live page. The lock stops an agent that uses `fox`. An agent that calls agent-browser directly or edits the policy file gets around it.
 
 ## Scripts
 

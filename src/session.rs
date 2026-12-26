@@ -22,6 +22,7 @@ const CLOSING: &str = r#"{"default":"deny","allow":["close"]}"#;
 /// Chromium downloads a PDF instead of showing it in the tab.
 const PREFERENCES: &str = r#"{"plugins":{"always_open_pdf_externally":true}}"#;
 const DASHBOARD: &str = "http://localhost:4848";
+const DASHBOARD_PORT: &str = ":4848";
 /// The first one is the default.
 const ENGINES: [&str; 2] = ["chrome", "lightpanda"];
 /// The first one is the default.
@@ -208,11 +209,16 @@ impl Session {
     /// Keeps a command from reaching the page of a human in another session, and tracks closing.
     fn prepare(&self, words: &[&str]) -> Result<()> {
         let closes = |word: &&str| matches!(*word, "close" | "quit" | "exit");
+        let command = words.iter().find(|word| !word.starts_with('-'));
         let all = words.iter().any(closes) && words.contains(&"--all");
-        if (all || words.contains(&"dashboard")) && any_locked(self.root())? {
+        // A batch hides its commands, and the live page of every session is open to any browser.
+        let reaches = all
+            || matches!(command, Some(&"batch" | &"dashboard"))
+            || words.iter().any(|word| word.contains(DASHBOARD_PORT));
+        if reaches && any_locked(self.root())? {
             return Err("a human has control of a session".to_owned());
         }
-        if words.iter().find(|word| !word.starts_with('-')).is_some_and(closes) {
+        if command.is_some_and(closes) {
             for dir in if all { sessions(self.root())? } else { vec![self.dir.clone()] } {
                 forget_engine(&dir)?;
             }
@@ -295,6 +301,11 @@ impl Session {
     }
 }
 
+/// Lets Ctrl-C and `kill` end a script or a handoff with its cleanup.
+pub fn stop_on_signal() -> Result<()> {
+    ctrlc::set_handler(|| STOPPED.store(true, Ordering::Relaxed)).map_err(|e| e.to_string())
+}
+
 /// Prints a line. A reader that went away must not end a takeover or a cleanup half way.
 pub fn say(text: &str) {
     if writeln!(io::stdout(), "{text}").is_err() {
@@ -340,7 +351,7 @@ fn sessions(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 fn locked(dir: &Path) -> io::Result<bool> {
-    Ok(fs::read_to_string(policy(dir))? == LOCK)
+    Ok(fs::read_to_string(policy(dir))? != ALLOW)
 }
 
 fn policy(dir: &Path) -> PathBuf {

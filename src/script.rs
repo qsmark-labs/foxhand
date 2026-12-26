@@ -45,10 +45,12 @@ impl Page {
 }
 
 /// Runs the script and closes the browser at its end, unless a human has the page.
-pub fn run(session: Session, file: &str, args: &[&str]) -> Result<()> {
+pub fn run(mut session: Session, engine_name: Option<String>, file: &str, args: &[&str]) -> Result<()> {
     session.refuse_locked()?;
     let _reserved = session.reserve()?;
-    ctrlc::set_handler(|| STOPPED.store(true, Ordering::Relaxed)).map_err(|e| e.to_string())?;
+    if let Some(engine) = engine_name {
+        session.switch(&engine)?;
+    }
 
     let page = Page(Rc::new(RefCell::new(session)));
     let mut scope = Scope::new();

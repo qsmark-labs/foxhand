@@ -13,7 +13,7 @@ cleanup() {
   fox --session papers close >/dev/null 2>&1 || true
   human_returns loop || true
   fox --session loop close >/dev/null 2>&1 || true
-  fox --session human close >/dev/null 2>&1 || true
+  agent-browser --session human close >/dev/null 2>&1 || true
   kill "$site" ${run:+"$run"} 2>/dev/null || true
   wait || true
   rm -rf "$work"
@@ -85,6 +85,8 @@ human_returns loop
 
 start_loop
 if fox run "$work/loop.rhai" "$url/login" 2>/dev/null; then fail "two scripts shared a session"; fi
+if fox --engine lightpanda run "$work/loop.rhai" "$url/login" 2>/dev/null; then fail "two scripts shared a session"; fi
+browser_of loop || fail "a refused script closed the browser of the running one"
 echo "ok   a second script on the session is refused"
 kill "$run"
 if wait "$run"; then fail "a stopped script reported success"; fi
@@ -100,6 +102,16 @@ if browser_of loop || curl -sf http://localhost:4848 >/dev/null; then fail "a st
 fox --session loop get url >/dev/null 2>&1 || fail "a stopped handoff left the session locked"
 fox --session loop close >/dev/null 2>&1
 echo "ok   a stopped handoff cleans up"
+fox --session loop open "$url/login" >/dev/null 2>&1
+fox --session loop handoff "from a shell" >/dev/null 2>&1 &
+run=$!
+until_in "from a shell" "$work/notes"
+kill "$run"
+wait "$run" || true
+if browser_of loop; then fail "a stopped shell handoff left its browser running"; fi
+fox --session loop get url >/dev/null 2>&1 || fail "a stopped shell handoff left the session locked"
+fox --session loop close >/dev/null 2>&1
+echo "ok   a stopped shell handoff cleans up"
 (fox run "$work/loop.rhai" "$url/login" 2>/dev/null || true) | head -1 >/dev/null
 if browser_of loop; then fail "a closed output left the browser running"; fi
 echo "ok   a closed output ends the script and its browser"
@@ -112,8 +124,9 @@ done >>"$work/list.tsv"
 printf 'file\turl\tbefore\tbutton\n../escape.pdf\t%s/paper/attachment\t\t#pdf\n' "$url" >"$work/bad.tsv"
 printf 'file\turl\tbefore\tbutton\na.pdf\tx\t\ty\na.pdf\tx\t\ty\n' >"$work/twice.tsv"
 printf 'file\turl\tbefore\tbutton\n\tx\t\ty\n' >"$work/empty.tsv"
-for list in twice empty; do
-  if "$script" "$work/$list.tsv" "$work/out" >/dev/null 2>&1; then fail "$list names were accepted"; fi
+printf 'file\turl\tbefore\tbutton\na.pdf\tdoi.org/10.1000/x\t\ty\n' >"$work/url.tsv"
+for list in twice empty url; do
+  if "$script" "$work/$list.tsv" "$work/out" >/dev/null 2>&1; then fail "the $list list was accepted"; fi
 done
 if "$script" "$work/bad.tsv" "$work/out" 2>/dev/null; then fail "a name outside the directory was accepted"; fi
 [ ! -e "$work/escape.pdf" ] || fail "a file was written outside the directory"
@@ -128,8 +141,9 @@ if fox --session papers return 2>/dev/null; then fail "the agent can end the han
 
 # The human: a click sent from the live page, over the same socket the live page uses.
 curl -sSf --retry 20 --retry-connrefused --retry-delay 1 http://localhost:4848 >/dev/null
-fox --session human open http://localhost:4848 >/dev/null 2>&1
-fox --session human eval "(async () => {
+human() { AGENT_BROWSER_SESSION=human agent-browser "$@"; }
+human open http://localhost:4848 >/dev/null 2>&1
+human eval "(async () => {
   const {port} = (await (await fetch('/api/sessions')).json()).find((s) => s.session === 'papers');
   const socket = new WebSocket('/api/session/' + port + '/stream');
   await new Promise((done, bad) => { socket.onopen = done; socket.onerror = () => bad(new Error('socket')); });

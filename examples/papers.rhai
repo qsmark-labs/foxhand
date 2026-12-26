@@ -28,6 +28,7 @@ let dir = args[1];
 let names = [];
 for paper in papers {
     if paper.file in ["", ".", ".."] || paper.file.contains("/") { throw `bad file name: '${paper.file}'`; }
+    if paper.url.split("/").len() < 4 { throw `not a full URL for ${paper.file}: ${paper.url}`; }
     if paper.file in names { throw `the name ${paper.file} is in the list twice`; }
     names.push(paper.file);
 }
