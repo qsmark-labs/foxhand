@@ -6,17 +6,23 @@
 set -euo pipefail
 list=$1 dir=$2
 export AGENT_BROWSER_SESSION=papers
+mapfile -t papers < <(grep -v '^[[:space:]]*$' "$list")
+# The names may come from web pages, so none may point outside the directory.
+for paper in "${papers[@]}"; do
+  case ${paper%%$'\t'*} in
+  '' | . | .. | */*) echo "bad file name in: $paper" >&2; exit 1 ;;
+  esac
+done
 mkdir -p "$dir"
 new=$(mktemp "$dir/.new.XXXXXX")
 trap 'rm -f "$new"; fox close >/dev/null 2>&1' EXIT
 
 download() { # file, url, button
   fox open "$2" >/dev/null 2>&1 && fox download "$3" "$new" >/dev/null 2>&1 &&
-    [ "$(head -c 5 "$new")" = "%PDF-" ] && mv -f "$new" "$dir/$1" && echo "saved  $1"
+    [ "$(head -c 5 "$new")" = "%PDF-" ] && mv -fT -- "$new" "$dir/$1" && echo "saved  $1"
 }
 site() { cut -d/ -f3 <<<"$1"; }
 
-mapfile -t papers < <(grep -v '^[[:space:]]*$' "$list")
 failed=()
 for paper in "${papers[@]}"; do
   IFS=$'\t' read -r file url button <<<"$paper"

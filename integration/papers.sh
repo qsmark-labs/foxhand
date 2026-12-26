@@ -33,6 +33,11 @@ for kind in attachment tab member-1 member-2 broken; do
   printf '%s.pdf\t%s/paper/%s\t#pdf\n' "$kind" "$url" "$kind"
 done >"$work/list.tsv"
 
+printf '../escape.pdf\t%s/paper/attachment\t#pdf\n' "$url" >"$work/bad.tsv"
+if "$script" "$work/bad.tsv" "$work/out" 2>/dev/null; then fail "a name outside the directory was accepted"; fi
+[ ! -e "$work/escape.pdf" ] || fail "a file was written outside the directory"
+echo "ok   a name outside the directory is refused"
+
 "$script" "$work/list.tsv" "$work/out" >"$work/log" 2>&1 &
 run=$!
 timeout 80 bash -c "until grep -qs 'did not give' '$work/notes'; do sleep 0.1; done" || fail "no handoff: $(cat "$work/log")"
