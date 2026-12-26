@@ -63,4 +63,4 @@ Measured on 2026-12-26 through agent-browser 0.45.1, one run each. Memory is the
 - With one `--restore` name a login moved from Chromium to Lightpanda (269 ms to the open page) and back (2817 ms). The open page itself does not move, only cookies and localStorage.
 - Lightpanda draws no styles, so it cannot serve a human takeover.
 
-Decision 2, by the owner on 2026-12-26: the agent picks the engine itself, also inside scripts. `fox --engine` does this for Chromium, Lightpanda and Obscura.
+Decision 2, by the owner on 2026-12-26: the agent picks the engine itself, also inside scripts. `fox --engine` does this for Chromium and Lightpanda. The owner left out Obscura and Blood: these two are enough.

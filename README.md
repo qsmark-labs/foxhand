@@ -18,7 +18,6 @@ fox close                             # stops the browser; nothing stops it by i
 - The agent picks the engine with `--engine`, also inside a script. The login moves along, the open page does not. Every engine must be on `PATH`.
   - `chrome` (default) does everything at about 500 MB.
   - `lightpanda` reads, fills forms and downloads attachments at 27 to 66 MB. It fails on a PDF that opens in the tab and cannot be taken over.
-  - `obscura` reads and fills forms at 50 to 171 MB.
 - `--session <name>` keeps logins and pages apart. The default is `default`.
 - State is in `~/.local/share/fox/<session>`, saved logins in `~/.agent-browser`, not encrypted unless `AGENT_BROWSER_ENCRYPTION_KEY` is set.
 - The lock stops an agent that uses `fox`. An agent that calls agent-browser directly or edits the policy file gets around it.

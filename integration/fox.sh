@@ -4,7 +4,7 @@ set -euo pipefail
 fox=$(realpath "$1") fixture=$(realpath "$2")
 work=$(mktemp -d)
 unset DISPLAY WAYLAND_DISPLAY XDG_DATA_HOME AGENT_BROWSER_SESSION
-export HOME=$work OBSCURA_ALLOW_PRIVATE_NETWORK=1
+export HOME=$work
 fail() { echo "FAIL $*" >&2; exit 1; }
 is() { [ "$2" = "$3" ] || fail "$1: got '$2', want '$3'"; echo "ok   $1"; }
 refused() { if "${@:2}" >"$work/out" 2>&1; then fail "$1 was not refused"; fi; echo "ok   $1 refused"; }
@@ -57,8 +57,6 @@ is "script picks lightpanda, login kept" "$(bash "$work/read.sh" "$fox" "$url")"
 is "the next command stays on lightpanda" "$(agent)" true
 refused "take on lightpanda" f take
 refused "an unknown engine" f --engine nope open "$url/invoices"
-f --engine obscura open "$url/invoices" >/dev/null
-is "obscura, login kept" "$(f get title)" Invoices
 f --engine chrome open "$url/invoices" >/dev/null
 is "back on chrome, login kept" "$(f get title)" Invoices
 is "chrome is used" "$(agent)" false

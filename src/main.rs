@@ -14,12 +14,12 @@ const LOCK: &str = r#"{"default":"deny","allow":["snapshot","get"]}"#;
 const PREFERENCES: &str = r#"{"plugins":{"always_open_pdf_externally":true}}"#;
 const DASHBOARD: &str = "http://localhost:4848";
 /// The first one is the default.
-const ENGINES: [&str; 3] = ["chrome", "lightpanda", "obscura"];
+const ENGINES: [&str; 2] = ["chrome", "lightpanda"];
 /// Flags that would replace what fox sets, the lock included.
 const OWNED: [&str; 6] =
     ["--action-policy", "--config", "--idle-timeout", "--profile", "--restore", "--session-name"];
 const USAGE: &str = "\
-fox [--session <name>] [--engine chrome|lightpanda|obscura] <agent-browser command>
+fox [--session <name>] [--engine chrome|lightpanda] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
 fox [--session <name>] return    give the page back to the agent
 fox [--session <name>] handoff <message>    notify a human, take, and wait for the return";
