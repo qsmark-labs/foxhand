@@ -5,7 +5,7 @@ Fixture: `integration/fixture` (login, form with a per-load nonce, attachment, b
 
 The owner relaxed C01 on 2026-12-26: Go or Rust, no TypeScript or Bun to write.
 
-**Proposed route: B, stock agent-browser without a fork**, plus a thin command for take and return. Awaiting the owner's approval.
+**Route: B, stock agent-browser without a fork**, plus a small Rust command for take, return and profile setup. Decision 1, approved by the owner on 2026-12-26: "features work", so FOX does not write its own browser daemon.
 
 | Test | agent-browser 0.45.1 (Rust, Apache-2.0) | GSD Browser 0.2.4 (Rust, Apache-2.0) | PinchTab 0.15.2 (Go, MIT) |
 |---|---|---|---|
