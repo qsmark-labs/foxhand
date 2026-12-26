@@ -43,3 +43,22 @@ Stock agent-browser times out on a PDF that opens in the tab. The fix is a prefe
 - The dashboard on loopback needs no token.
 - `keyboard type` into the live view once moved focus to the dashboard's chat box. Single key presses worked. Cause unknown.
 - Not tested: capture stopping after the last viewer leaves, memory.
+
+## Engines
+
+Measured on 2026-12-26 through agent-browser 0.45.1, one run each. Memory is the PSS of all browser processes; the agent-browser daemon adds 9 to 28 MB. Blood ran in bwrap without the home directory, with `--cdp`.
+
+| | Chromium 159 | Lightpanda 1.0.11 | Obscura 0.2.9 | Blood 0.1.3 |
+|---|---|---|---|---|
+| Fixture page | 446 MB | 27 MB | 50 MB | 110 MB |
+| Wikipedia article | 525 MB | 66 MB | 171 MB | 137 MB |
+| Form, click, wait | PASS | PASS | PASS | PASS |
+| Attachment download | PASS | PASS | FAIL, link seen as not visible | UNSUPPORTED over `--cdp` |
+| Inline PDF download | PASS | FAIL | NOT_RUN | NOT_RUN |
+| Lock through the policy file | PASS | PASS | NOT_RUN | NOT_RUN |
+| Login kept with `--restore` | PASS | PASS | NOT_RUN | NOT_RUN |
+| Page rendered with its styles | PASS | FAIL, unstyled text | not inspected | PASS |
+
+- Fewer Chromium processes through flags saved nothing: 441 and 523 MB.
+- With one `--restore` name a login moved from Chromium to Lightpanda (269 ms to the open page) and back (2817 ms). The open page itself does not move, only cookies and localStorage.
+- Lightpanda draws no styles, so it cannot serve a human takeover.
