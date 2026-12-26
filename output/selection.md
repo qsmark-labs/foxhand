@@ -56,9 +56,11 @@ Measured on 2026-12-26 through agent-browser 0.45.1, one run each. Memory is the
 | Attachment download | PASS | PASS | FAIL, link seen as not visible | UNSUPPORTED over `--cdp` |
 | Inline PDF download | PASS | FAIL | NOT_RUN | NOT_RUN |
 | Lock through the policy file | PASS | PASS | NOT_RUN | NOT_RUN |
-| Login kept with `--restore` | PASS | PASS | NOT_RUN | NOT_RUN |
+| Login kept with `--restore` | PASS | PASS | PASS | NOT_RUN |
 | Page rendered with its styles | PASS | FAIL, unstyled text | not inspected | PASS |
 
 - Fewer Chromium processes through flags saved nothing: 441 and 523 MB.
 - With one `--restore` name a login moved from Chromium to Lightpanda (269 ms to the open page) and back (2817 ms). The open page itself does not move, only cookies and localStorage.
 - Lightpanda draws no styles, so it cannot serve a human takeover.
+
+Decision 2, by the owner on 2026-12-26: the agent picks the engine itself, also inside scripts. `fox --engine` does this for Chromium, Lightpanda and Obscura.

@@ -9,7 +9,7 @@ test:
 	cargo fmt --check
 	cargo clippy --locked -- -D warnings
 
-# Needs agent-browser 0.45.1 and Chromium on PATH, and Go for the test site.
+# Needs agent-browser 0.45.1, Chromium, Lightpanda 1.0.11 and Obscura 0.2.9 on PATH, and Go for the test site.
 integration: build
 	go build -o dist/fixture ./integration/fixture
 	bash integration/fox.sh dist/fox dist/fixture

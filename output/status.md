@@ -9,4 +9,4 @@ As of 2026-12-26: research is upstream documentation, not executed tests. F00 ra
 | U00 | NOT_STARTED | interface contract only |
 | S00–S06 | NOT_STARTED | detailed acceptance specification only |
 
-Next: the owner decides whether `fox` picks the engine by task.
+Next: the owner decides on Blood, then a review and the merge of `fox-command`.

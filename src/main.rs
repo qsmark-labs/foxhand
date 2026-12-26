@@ -12,11 +12,13 @@ const LOCK: &str = r#"{"default":"deny","allow":["snapshot","get"]}"#;
 /// Chromium downloads a PDF instead of showing it in the tab.
 const PREFERENCES: &str = r#"{"plugins":{"always_open_pdf_externally":true}}"#;
 const DASHBOARD: &str = "http://localhost:4848";
+/// The first one is the default.
+const ENGINES: [&str; 3] = ["chrome", "lightpanda", "obscura"];
 /// Flags that would replace what fox sets, the lock included.
 const OWNED: [&str; 6] =
     ["--action-policy", "--config", "--idle-timeout", "--profile", "--restore", "--session-name"];
 const USAGE: &str = "\
-fox [--session <name>] <agent-browser command>
+fox [--session <name>] [--engine chrome|lightpanda|obscura] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
 fox [--session <name>] return    give the page back to the agent";
 
@@ -25,14 +27,27 @@ type Result<T> = std::result::Result<T, String>;
 struct Session {
     name: String,
     dir: PathBuf,
+    engine: String,
+}
+
+/// The command line without the flags fox handles.
+#[derive(Default)]
+struct Args {
+    session: Option<String>,
+    engine: Option<String>,
+    rest: Vec<String>,
 }
 
 impl Session {
-    fn open(root: &Path, name: String) -> Result<Self> {
+    /// `engine` replaces the engine the session has used since its last close.
+    fn open(root: &Path, name: String, engine: Option<String>) -> Result<Self> {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)) {
             return Err(format!("session name '{name}' may hold only letters, digits, '-' and '_'"));
         }
-        let session = Self { dir: root.join(&name), name };
+        if let Some(engine) = engine.as_deref().filter(|e| !ENGINES.contains(e)) {
+            return Err(format!("engine '{engine}' is not one of: {}", ENGINES.join(", ")));
+        }
+        let mut session = Self { dir: root.join(&name), name, engine: String::new() };
         let profile = session.dir.join("profile/Default");
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&profile).map_err(at(&profile))?;
         for (file, text) in [(profile.join("Preferences"), PREFERENCES), (session.policy(), ALLOW)] {
@@ -40,7 +55,29 @@ impl Session {
                 fs::write(&file, text).map_err(at(&file))?;
             }
         }
+        let locked = fs::read_to_string(session.policy()).map_err(at(&session.policy()))? == LOCK;
+        if locked && engine.is_some() {
+            return Err(format!("a human has control of: {}", session.name));
+        }
+        let file = session.dir.join("engine");
+        session.engine = match fs::read_to_string(&file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => ENGINES[0].to_owned(),
+            text => text.map_err(at(&file))?,
+        };
+        if let Some(engine) = engine.filter(|e| *e != session.engine) {
+            // The running browser keeps its engine until it is closed. Closing also saves the login.
+            session.run(&["close"])?;
+            fs::write(&file, &engine).map_err(at(&file))?;
+            session.engine = engine;
+        }
         Ok(session)
+    }
+
+    fn forget_engine(&self) -> Result<()> {
+        match fs::remove_file(self.dir.join("engine")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(&self.dir)(e)),
+            _ => Ok(()),
+        }
     }
 
     fn policy(&self) -> PathBuf {
@@ -59,10 +96,14 @@ impl Session {
         command
             .env("AGENT_BROWSER_SESSION", &self.name)
             .env("AGENT_BROWSER_RESTORE", &self.name)
-            .env("AGENT_BROWSER_PROFILE", self.dir.join("profile"))
+            .env("AGENT_BROWSER_ENGINE", &self.engine)
             .env("AGENT_BROWSER_ACTION_POLICY", self.policy())
             .env("AGENT_BROWSER_IDLE_TIMEOUT_MS", "0")
-            .env_remove("AGENT_BROWSER_STATE_EXPIRE_DAYS");
+            .env_remove("AGENT_BROWSER_STATE_EXPIRE_DAYS")
+            .env_remove("AGENT_BROWSER_PROFILE");
+        if self.engine == "chrome" {
+            command.env("AGENT_BROWSER_PROFILE", self.dir.join("profile"));
+        }
         command
     }
 
@@ -76,6 +117,12 @@ impl Session {
     }
 
     fn take(&self) -> Result<()> {
+        if self.engine != "chrome" {
+            return Err(format!(
+                "a human cannot work in {}. Open the page with --engine chrome first",
+                self.engine
+            ));
+        }
         self.set_policy(LOCK)?;
         // Commands of one session run in order, so this returns once the agent's last action is done.
         self.run(&["get", "url"])
@@ -116,28 +163,32 @@ fn locked(root: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Takes `--session` out of the arguments and refuses the flags fox owns.
-fn split(args: Vec<String>) -> Result<(Option<String>, Vec<String>)> {
-    let (mut session, mut rest) = (None, Vec::new());
-    let mut args = args.into_iter();
+/// Takes out the flags fox handles and refuses the ones it owns.
+fn split(mut args: impl Iterator<Item = String>) -> Result<Args> {
+    let mut split = Args::default();
     while let Some(arg) = args.next() {
-        let flag = arg.split('=').next().unwrap_or_default();
+        let (flag, value) = match arg.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_owned())),
+            None => (arg.as_str(), None),
+        };
         if OWNED.contains(&flag) {
             return Err(format!("{flag} is set by fox"));
         }
-        if arg == "--session" {
-            session = Some(args.next().ok_or("--session needs a name")?);
-        } else if let Some(name) = arg.strip_prefix("--session=") {
-            session = Some(name.to_owned());
-        } else {
-            rest.push(arg);
-        }
+        let target = match flag {
+            "--session" => &mut split.session,
+            "--engine" => &mut split.engine,
+            _ => {
+                split.rest.push(arg);
+                continue;
+            }
+        };
+        *target = Some(value.or_else(|| args.next()).ok_or_else(|| format!("{flag} needs a value"))?);
     }
-    Ok((session, rest))
+    Ok(split)
 }
 
 fn run() -> Result<()> {
-    let (session, args) = split(env::args().skip(1).collect())?;
+    let Args { session, engine, rest: args } = split(env::args().skip(1))?;
     if args.is_empty() {
         return Err(USAGE.to_owned());
     }
@@ -147,7 +198,7 @@ fn run() -> Result<()> {
     }
     .join("fox");
     let name = session.or_else(|| env::var("AGENT_BROWSER_SESSION").ok()).unwrap_or("default".into());
-    let session = Session::open(&root, name)?;
+    let session = Session::open(&root, name, engine)?;
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["take"] => session.take(),
         ["return"] => session.give_back(&root),
@@ -158,6 +209,9 @@ fn run() -> Result<()> {
                 if !held.is_empty() {
                     return Err(format!("a human has control of: {}", held.join(", ")));
                 }
+            }
+            if args[0] == "close" && !locked(&root)?.contains(&session.name) {
+                session.forget_engine()?;
             }
             Err(not_started(session.browser().args(&args).exec()))
         }

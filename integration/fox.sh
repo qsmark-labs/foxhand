@@ -4,7 +4,7 @@ set -euo pipefail
 fox=$(realpath "$1") fixture=$(realpath "$2")
 work=$(mktemp -d)
 unset DISPLAY WAYLAND_DISPLAY XDG_DATA_HOME AGENT_BROWSER_SESSION
-export HOME=$work
+export HOME=$work OBSCURA_ALLOW_PRIVATE_NETWORK=1
 fail() { echo "FAIL $*" >&2; exit 1; }
 is() { [ "$2" = "$3" ] || fail "$1: got '$2', want '$3'"; echo "ok   $1"; }
 refused() { if "${@:2}" >"$work/out" 2>&1; then fail "$1 was not refused"; fi; echo "ok   $1 refused"; }
@@ -45,6 +45,23 @@ for month in 2026-11 2026-12; do
   is "script $month, attachment" "$(sum "$work/$month.pdf")" "$want"
   is "script $month, PDF that opens in the tab" "$(sum "$work/$month-inline.pdf")" "$want"
 done
+
+# The same login on another engine, chosen inside a script, then back to Chromium.
+cat >"$work/read.sh" <<'EOF'
+set -euo pipefail
+"$1" --engine lightpanda open "$2/invoices" >/dev/null
+"$1" get title
+EOF
+agent() { f eval "navigator.userAgent.includes('Lightpanda')"; }
+is "script picks lightpanda, login kept" "$(bash "$work/read.sh" "$fox" "$url")" Invoices
+is "the next command stays on lightpanda" "$(agent)" true
+refused "take on lightpanda" f take
+refused "an unknown engine" f --engine nope open "$url/invoices"
+f --engine obscura open "$url/invoices" >/dev/null
+is "obscura, login kept" "$(f get title)" Invoices
+f --engine chrome open "$url/invoices" >/dev/null
+is "back on chrome, login kept" "$(f get title)" Invoices
+is "chrome is used" "$(agent)" false
 nonce=$(f get text "#nonce")
 
 cat >"$work/loop.sh" <<'EOF'
@@ -62,6 +79,7 @@ is "running script stopped, page unchanged after take" "$(f get value "#note")" 
 refused "fill while locked" f fill "#note" x
 refused "eval while locked" f eval "1"
 refused "replacing the lock" f --action-policy=/dev/null fill "#note" x
+refused "engine change while locked" f --engine lightpanda open "$url/invoices"
 refused "close --all while locked" f --session other close --all
 curl -sf http://localhost:4848 >/dev/null || fail "no live page"
 f return
