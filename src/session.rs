@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::{fs, thread};
 
-use crate::Result;
+use serde_json::{Value, json};
+
+use crate::{Result, split};
 
 const ALLOW: &str = r#"{"default":"allow"}"#;
 /// Reading is refused too, because the page may hold a password the human types. `take` needs `url`.
@@ -19,19 +21,6 @@ const LOCK: &str = r#"{"default":"deny","allow":["url"]}"#;
 const CLOSING: &str = r#"{"default":"deny","allow":["close"]}"#;
 /// Chromium downloads a PDF instead of showing it in the tab.
 const PREFERENCES: &str = r#"{"plugins":{"always_open_pdf_externally":true}}"#;
-/// Flags that would replace what fox sets, the lock included.
-pub const OWNED: [&str; 10] = [
-    "--action-policy",
-    "--auto-connect",
-    "--cdp",
-    "--config",
-    "--idle-timeout",
-    "--namespace",
-    "--profile",
-    "--restore",
-    "--restore-save",
-    "--session-name",
-];
 const DASHBOARD: &str = "http://localhost:4848";
 /// The first one is the default.
 const ENGINES: [&str; 2] = ["chrome", "lightpanda"];
@@ -92,7 +81,7 @@ impl Session {
     }
 
     fn policy(&self) -> PathBuf {
-        self.dir.join("policy.json")
+        policy(&self.dir)
     }
 
     /// Replaces the policy in one step, because agent-browser reads it before every command.
@@ -141,31 +130,32 @@ impl Session {
         Err(format!("agent-browser {} failed: {} {text}", args[0], error.trim()))
     }
 
-    /// Types letter by letter with uneven pauses. A takeover stops it between two letters.
-    pub fn type_by_hand(&self, selector: &str, text: &str, clear: bool) -> Result<()> {
-        let mut letters = text.chars().map(|c| json(&c.to_string()));
-        let first = letters.next().unwrap_or_default();
-        let clear = if clear { r#""--clear","# } else { "" };
-        let selector = json(selector);
-        let mut batch = format!(r#"[["type",{selector},{clear}"--",{first}]"#);
-        for letter in letters {
-            batch += &format!(r#",["wait","{}"],["type",{selector},"--",{letter}]"#, pause());
-        }
-        self.run_with(&["batch", "--bail"], &(batch + "]"))?;
-        Ok(())
-    }
-
-    /// The selector and text when these words are typed like by a person, and whether to clear first.
-    pub fn by_hand<'a>(&self, words: &[&'a str]) -> Result<Option<(&'a str, &'a str, bool)>> {
+    /// Types a short `fill` or `type` letter by letter with uneven pauses, and says whether it did.
+    /// A takeover stops it between two letters.
+    pub fn type_by_hand(&self, words: &[&str]) -> Result<bool> {
         let (command, selector, text) = match *words {
             [command @ ("fill" | "type"), selector, "--", text] => (command, selector, text),
             [command @ ("fill" | "type"), selector, text] if !text.starts_with('-') => {
                 (command, selector, text)
             }
-            _ => return Ok(None),
+            _ => return Ok(false),
         };
-        let typed = self.input == INPUTS[0] && is_typed(text) && !self.is_picker(selector)?;
-        Ok(typed.then_some((selector, text, command == "fill")))
+        if self.input != INPUTS[0] || !is_typed(text) || self.is_picker(selector)? {
+            return Ok(false);
+        }
+        let mut batch = Vec::new();
+        for letter in text.chars() {
+            if !batch.is_empty() {
+                batch.push(json!(["wait", pause().to_string()]));
+            }
+            batch.push(if batch.is_empty() && command == "fill" {
+                json!(["type", selector, "--clear", "--", letter])
+            } else {
+                json!(["type", selector, "--", letter])
+            });
+        }
+        self.run_with(&["batch", "--bail"], &Value::from(batch).to_string())?;
+        Ok(true)
     }
 
     /// Runs one command of a script and returns what it printed.
@@ -174,17 +164,15 @@ impl Session {
             return Err("stopped".to_owned());
         }
         self.refuse_locked()?;
-        for word in words.iter().take_while(|word| **word != "--") {
-            let flag = word.split('=').next().unwrap_or_default();
-            if OWNED.contains(&flag) || ["--session", "--engine", "--input-mode"].contains(&flag) {
-                return Err(format!("a script does not set {flag}"));
-            }
+        let flags = split(words.iter().map(ToString::to_string))?;
+        if flags.session.or(flags.engine).or(flags.input).is_some() {
+            return Err("a script does not set --session, --engine or --input-mode".to_owned());
+        }
+        if self.type_by_hand(words)? {
+            return Ok(String::new());
         }
         self.prepare(words)?;
-        match self.by_hand(words)? {
-            Some((selector, text, clear)) => self.type_by_hand(selector, text, clear).map(|()| String::new()),
-            None => self.run(words),
-        }
+        self.run(words)
     }
 
     pub fn refuse_locked(&self) -> Result<()> {
@@ -219,12 +207,12 @@ impl Session {
 
     /// Keeps a command from reaching the page of a human in another session, and tracks closing.
     fn prepare(&self, words: &[&str]) -> Result<()> {
-        let closes = words.iter().any(|word| matches!(*word, "close" | "quit" | "exit"));
-        let all = closes && words.contains(&"--all");
+        let closes = |word: &&str| matches!(*word, "close" | "quit" | "exit");
+        let all = words.iter().any(closes) && words.contains(&"--all");
         if (all || words.contains(&"dashboard")) && any_locked(self.root())? {
             return Err("a human has control of a session".to_owned());
         }
-        if closes {
+        if words.iter().find(|word| !word.starts_with('-')).is_some_and(closes) {
             for dir in if all { sessions(self.root())? } else { vec![self.dir.clone()] } {
                 forget_engine(&dir)?;
             }
@@ -293,7 +281,7 @@ impl Session {
     }
 
     pub fn is_locked(&self) -> Result<bool> {
-        Ok(fs::read_to_string(self.policy()).map_err(at(&self.policy()))? == LOCK)
+        locked(&self.dir).map_err(at(&self.policy()))
     }
 
     pub fn give_back(&self) -> Result<()> {
@@ -317,18 +305,6 @@ pub fn say(text: &str) {
 /// Milliseconds between two key presses.
 fn pause() -> u64 {
     60 + RandomState::new().build_hasher().finish() % 120
-}
-
-fn json(text: &str) -> String {
-    let mut quoted = String::from('"');
-    for c in text.chars() {
-        match c {
-            '"' | '\\' => quoted.extend(['\\', c]),
-            c if c.is_control() => quoted += &format!("\\u{:04x}", c as u32),
-            c => quoted.push(c),
-        }
-    }
-    quoted + "\""
 }
 
 fn one_of(known: &[&str], value: String) -> Result<String> {
@@ -363,7 +339,14 @@ fn sessions(root: &Path) -> Result<Vec<PathBuf>> {
     entries.map(|entry| Ok(entry.map_err(at(root))?.path())).collect()
 }
 
+fn locked(dir: &Path) -> io::Result<bool> {
+    Ok(fs::read_to_string(policy(dir))? == LOCK)
+}
+
+fn policy(dir: &Path) -> PathBuf {
+    dir.join("policy.json")
+}
+
 fn any_locked(root: &Path) -> Result<bool> {
-    let is_locked = |dir: &PathBuf| fs::read_to_string(dir.join("policy.json")).is_ok_and(|p| p == LOCK);
-    Ok(sessions(root)?.iter().any(is_locked))
+    Ok(sessions(root)?.iter().any(|dir| locked(dir).unwrap_or(false)))
 }

@@ -32,7 +32,6 @@ for paper in papers {
     names.push(paper.file);
 }
 
-let page = open("about:blank");
 let failed = [];
 for paper in papers {
     if !exists(`${dir}/${paper.file}`) && !fetch(paper, dir) { failed.push(paper); }
@@ -44,6 +43,7 @@ for paper in failed {
     let site = paper.url.split("/")[2];
     if !(site in asked) {
         asked.push(site);
+        let page = open("about:blank");
         try { open(paper.url); } catch (error) { print(`${site}: ${error}`); }
         page.handoff(`${site} did not give ${paper.file}. Sign in there if it asks.`);
     }

@@ -7,8 +7,21 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use session::{OWNED, Session, say};
+use session::{Session, say};
 
+/// Flags that would replace what fox sets, the lock included.
+const OWNED: [&str; 10] = [
+    "--action-policy",
+    "--auto-connect",
+    "--cdp",
+    "--config",
+    "--idle-timeout",
+    "--namespace",
+    "--profile",
+    "--restore",
+    "--restore-save",
+    "--session-name",
+];
 const USAGE: &str = "\
 fox [--session <name>] [--engine chrome|lightpanda] [--input-mode human|smooth|instant] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
@@ -88,10 +101,9 @@ fn run() -> Result<()> {
         ["run"] => Err(USAGE.to_owned()),
         _ => {
             session.refuse_locked()?;
-            let Some((selector, text, clear)) = session.by_hand(&words)? else {
+            if !session.type_by_hand(&words)? {
                 return session.pass(&words);
-            };
-            session.type_by_hand(selector, text, clear)?;
+            }
             say("✓ Done");
             Ok(())
         }

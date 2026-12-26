@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::rc::Rc;
@@ -33,6 +34,11 @@ impl Page {
         })
     }
 
+    fn open(&self, url: &str) -> Answer<Page> {
+        self.command(&["open", url])?;
+        Ok(self.clone())
+    }
+
     fn command(&self, words: &[&str]) -> Answer<String> {
         self.step(|session| session.perform(words))
     }
@@ -52,8 +58,7 @@ pub fn run(session: Session, file: &str, args: &[&str]) -> Result<()> {
     let closed = if session.is_locked()? { Ok(()) } else { session.close() };
     result.map_err(|error| match error.unwrap_inner() {
         // Rhai prints this one without the reason.
-        EvalAltResult::ErrorTerminated(reason, _) if !reason.is_unit() => format!("{file}: {reason}"),
-        EvalAltResult::ErrorTerminated(..) => format!("{file}: stopped"),
+        EvalAltResult::ErrorTerminated(reason, _) => format!("{file}: {reason}"),
         _ => format!("{file}: {error}"),
     })?;
     closed
@@ -61,20 +66,16 @@ pub fn run(session: Session, file: &str, args: &[&str]) -> Result<()> {
 
 fn engine(page: &Page) -> Engine {
     let mut engine = Engine::new();
-    engine.on_progress(|_| STOPPED.load(Ordering::Relaxed).then_some(Dynamic::UNIT));
+    engine.on_progress(|_| STOPPED.load(Ordering::Relaxed).then(|| "stopped".into()));
     engine.on_print(say);
     engine.register_type_with_name::<Page>("Page");
 
     let opened = page.clone();
-    engine.register_fn("open", move |url: &str| -> Answer<Page> {
-        opened.command(&["open", url])?;
-        Ok(opened.clone())
-    });
+    engine.register_fn("open", move |url: &str| opened.open(url));
     let opened = page.clone();
     engine.register_fn("open", move |url: &str, engine: &str| -> Answer<Page> {
         opened.step(|session| session.switch(engine))?;
-        opened.command(&["open", url])?;
-        Ok(opened.clone())
+        opened.open(url)
     });
 
     for (name, command) in
@@ -137,7 +138,9 @@ fn download(session: &Session, button: &str, file: &Path) -> Result<()> {
     let new = partial.join("file");
     let saved = session.perform(&["download", button, &new.to_string_lossy()]).and_then(|_| {
         let is_pdf = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-        if is_pdf && !fs::read(&new).map_err(at(&new))?.starts_with(b"%PDF-") {
+        let mut start = Vec::new();
+        fs::File::open(&new).and_then(|new| new.take(5).read_to_end(&mut start)).map_err(at(&new))?;
+        if is_pdf && start != b"%PDF-" {
             return Err(format!("the site did not send a PDF for {}", file.display()));
         }
         fs::rename(&new, &file).map_err(at(&file))

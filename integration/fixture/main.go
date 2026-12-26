@@ -6,14 +6,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 )
 
 const page = `<!doctype html><title>Invoices</title>
@@ -21,9 +19,7 @@ const page = `<!doctype html><title>Invoices</title>
 <label>Month <input id=month></label><label>Note <input id=note></label>
 <button id=search>Search</button><div id=results></div>
 <script>
-const log = (n, v) => navigator.sendBeacon("/event", JSON.stringify({name: n, value: v}));
-note.oninput = () => log("note", note.value);
-search.onclick = () => { log("search", month.value);
+search.onclick = () => {
   results.innerHTML = '<p class=result>Invoice ' + month.value + '</p>' +
     '<a id=attachment href="/attachment">Download attachment</a> <button id=blob>Download blob</button> <a id=inline href="/inline">Open PDF</a>';
   blob.onclick = async () => { const b = await (await fetch("/inline")).blob();
@@ -54,8 +50,6 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "listen address")
 	flag.Parse()
 	file, cookie := pdf(), rand.Text()
-	var mu sync.Mutex
-	events := []json.RawMessage{}
 
 	gated := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -103,22 +97,6 @@ func main() {
 		}
 		fmt.Fprint(w, "<!doctype html><title>Paper</title>", body)
 	})
-	http.HandleFunc("POST /event", func(w http.ResponseWriter, r *http.Request) {
-		var e json.RawMessage
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&e); err != nil {
-			http.Error(w, "bad event", http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		events = append(events, e)
-	})
-	http.HandleFunc("GET /events", func(w http.ResponseWriter, _ *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		json.NewEncoder(w).Encode(events)
-	})
-
 	l, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatal(err)

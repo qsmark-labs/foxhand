@@ -1,31 +1,16 @@
 #!/usr/bin/env bash
 # Usage: integration/fox.sh <fox> <fixture>. Runs fox and a real browser against the local test site.
-set -euo pipefail
-fox=$(realpath "$1") fixture=$(realpath "$2")
-work=$(mktemp -d)
-unset DISPLAY WAYLAND_DISPLAY XDG_DATA_HOME AGENT_BROWSER_SESSION
-export HOME=$work
-fail() { echo "FAIL $*" >&2; exit 1; }
-is() { [ "$2" = "$3" ] || fail "$1: got '$2', want '$3'"; echo "ok   $1"; }
+source "$(dirname "$0")/lib.sh"
 refused() { if "${@:2}" >"$work/out" 2>&1; then fail "$1 was not refused"; fi; echo "ok   $1 refused"; }
 f() { timeout 30 "$fox" "$@"; }
-sum() { sha256sum "$1" | cut -d' ' -f1; }
-
-"$fixture" >"$work/fixture.log" 2>&1 &
-site=$!
-# `return` wants a terminal, script provides one.
-human_returns() { script -qec "$fox return" /dev/null >/dev/null 2>&1; }
 cleanup() {
   [ -z "${loop:-}" ] || kill "$loop" 2>/dev/null || true
-  human_returns || true
+  human_returns default || true
   f close >/dev/null 2>&1 || true
   kill "$site" && wait "$site" || true
   rm -rf "$work"
 }
 trap cleanup EXIT
-timeout 10 bash -c "until grep -q sha256 '$work/fixture.log'; do sleep 0.05; done"
-url=$(sed -n 's/^url=\([^ ]*\).*/\1/p' "$work/fixture.log")
-want=$(sed -n 's/.*sha256=//p' "$work/fixture.log")
 
 cat >"$work/invoice.sh" <<'EOF'
 set -euo pipefail
@@ -84,8 +69,6 @@ f fill "#a" $'two\nlines' >/dev/null
 is "text with more lines" "$(f get value "#a")" $'two\nlines'
 refused "typing into a missing field" f fill "#none" x
 f --input-mode instant click "#b" >/dev/null
-f open "$url/invoices" >/dev/null
-nonce=$(f get text "#nonce")
 f --engine lightpanda open "$url/invoices" >/dev/null
 f quit >/dev/null
 f open "$url/invoices" >/dev/null
@@ -112,7 +95,7 @@ refused "locked: close --all from another session" f --session other close --all
 refused "locked: dashboard stop from another session" f --session other dashboard stop
 is "agent-browser itself refuses to read" "$(agent-browser --session default get value "#note" 2>&1 | grep -c 'denied by policy')" 1
 curl -sf http://localhost:4848 >/dev/null || fail "no live page"
-human_returns
+human_returns default
 if curl -sf http://localhost:4848 >/dev/null; then fail "the live page is still served"; fi
 f fill "#note" back >/dev/null
 is "agent works after return" "$(f get value "#note")" back
