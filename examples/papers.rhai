@@ -2,12 +2,12 @@
 // Usage: papers.rhai <list.tsv> <directory>
 // Downloads the PDFs of a list with the columns file, url, before and button.
 // button is the selector of the download button, before is one to click first, such as a cookie banner, or empty.
-// Runs alone first. Then it asks a human once per site that failed, and tries that site again.
+// Runs alone first, on up to 6 browsers of about 250 MB each. Then it asks a human once per site that failed, and tries that site again.
 // Run it again to continue: files that are already there are skipped.
 
-fn fetch(paper, dir) {
+fn fetch(page, paper, dir) {
     try {
-        let page = open(paper.url);
+        page.open(paper.url);
         if paper.before != "" {
             // Some sites load the page again after the answer, and do not ask a second time.
             try { page.click(paper.before); page.wait(paper.button); } catch { }
@@ -33,22 +33,22 @@ for paper in papers {
     names.push(paper.file);
 }
 
-let failed = [];
-for paper in papers {
-    if !exists(`${dir}/${paper.file}`) && !fetch(paper, dir) { failed.push(paper); }
-}
+let wanted = papers.filter(|paper| !exists(`${dir}/${paper.file}`));
+let failed = parallel(wanted, 6, |page, paper| if fetch(page, paper, dir) { () } else { paper });
+failed.retain(|paper| paper != ());
 
+let page = if failed.len() > 0 { open("about:blank") };
 let asked = [];
 let missing = [];
 for paper in failed {
     let site = paper.url.split("/")[2];
     if !(site in asked) {
         asked.push(site);
-        let page = open("about:blank");
-        try { open(paper.url); } catch (error) { print(`${site}: ${error}`); }
+        page.open("about:blank");
+        try { page.open(paper.url); } catch (error) { print(`${site}: ${error}`); }
         page.handoff(`${site} did not give ${paper.file}. Sign in there if it asks.`);
     }
-    if !fetch(paper, dir) { missing.push(paper.file); }
+    if !fetch(page, paper, dir) { missing.push(paper.file); }
 }
 
 print(`${papers.len() - missing.len()} of ${papers.len()} papers are in ${dir}`);

@@ -1,5 +1,7 @@
 //! `fox` runs agent-browser with a kept login, direct PDF downloads and a lock for human takeover.
 
+mod logins;
+mod report;
 mod script;
 mod session;
 
@@ -10,7 +12,7 @@ use std::process::ExitCode;
 use session::{Session, say, stop_on_signal};
 
 /// Flags that would replace what fox sets, the lock included.
-const OWNED: [&str; 10] = [
+const OWNED: [&str; 11] = [
     "--action-policy",
     "--auto-connect",
     "--cdp",
@@ -21,13 +23,16 @@ const OWNED: [&str; 10] = [
     "--restore",
     "--restore-save",
     "--session-name",
+    "--state",
 ];
 const USAGE: &str = "\
 fox [--session <name>] [--engine chrome|lightpanda] [--input-mode human|smooth|instant] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
 fox [--session <name>] return    give the page back to the agent, only from a terminal
 fox [--session <name>] handoff <message>    notify a human, take, and wait for the return
-fox [--session <name>] run <script.rhai> [argument]...    run a script and close its browser";
+fox [--session <name>] run <script.rhai> [argument]...    run a script and close its browser
+fox status    show every open browser and what waits for a human
+fox doctor    check that everything fox needs is here and works";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -89,8 +94,13 @@ fn run() -> Result<()> {
     let name = match (session, &words[..]) {
         (Some(name), _) => name,
         (None, ["run", file, ..]) => name_of(file),
-        _ => env::var("AGENT_BROWSER_SESSION").unwrap_or("default".to_owned()),
+        _ => own_name(),
     };
+    match words[..] {
+        ["status"] => return report::status(&root),
+        ["doctor"] => return report::doctor(&root),
+        _ => {}
+    }
     if let ["run", file, params @ ..] = &words[..] {
         stop_on_signal()?;
         // The script takes the engine only once the session is its own.
@@ -115,6 +125,16 @@ fn run() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Two agents must not share a page, so an agent gets a session named after itself.
+fn own_name() -> String {
+    let set = |name| env::var(name).ok().filter(|value: &String| !value.is_empty());
+    set("AGENT_BROWSER_SESSION")
+        .or_else(|| {
+            set("CLAUDE_CODE_SESSION_ID").map(|id| format!("agent-{}", id.split('-').next().unwrap_or(&id)))
+        })
+        .unwrap_or("default".to_owned())
 }
 
 /// A script has its own session, named like its file.

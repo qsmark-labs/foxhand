@@ -2,12 +2,6 @@
 # Usage: integration/scripts.sh <fox> <fixture>. Runs Rhai scripts, one with a login done through the live view.
 source "$(dirname "$0")/lib.sh"
 script=$(realpath "$(dirname "$0")/../examples/papers.rhai")
-mkdir "$work/bin"
-ln -s "$fox" "$work/bin/fox"
-# Records the desktop notification instead of showing it.
-printf '#!/bin/sh\necho "$@" >>"%s/notes"\n' "$work" >"$work/bin/notify-send"
-chmod +x "$work/bin/notify-send"
-export PATH=$work/bin:$PATH
 cleanup() {
   human_returns papers || true
   fox --session papers close >/dev/null 2>&1 || true

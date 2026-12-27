@@ -1,14 +1,17 @@
 //! `fox run`: Rhai scripts that drive one session.
 
-use std::cell::RefCell;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
-use std::rc::Rc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread;
 
-use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position, Scope};
+use rhai::{
+    AST, Array, Dynamic, Engine, EvalAltResult, FnPtr, ImmutableString, Map, NativeCallContext, Position,
+    Scope,
+};
 
 use crate::Result;
 use crate::session::{STOPPED, Session, at, say};
@@ -17,12 +20,20 @@ type Answer<T> = std::result::Result<T, Box<EvalAltResult>>;
 
 /// What a script gets from `open`.
 #[derive(Clone)]
-struct Page(Rc<RefCell<Session>>);
+struct Page(Arc<Mutex<Session>>);
 
 impl Page {
+    fn new(session: Session) -> Self {
+        Self(Arc::new(Mutex::new(session)))
+    }
+
+    fn session(&self) -> MutexGuard<'_, Session> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Runs one step. After a stop signal, or when a human has taken over, it ends the script past any `catch`.
     fn step<T>(&self, step: impl FnOnce(&mut Session) -> Result<T>) -> Answer<T> {
-        let mut session = self.0.borrow_mut();
+        let mut session = self.session();
         step(&mut session).map_err(|error| {
             let end =
                 |reason: String| Box::new(EvalAltResult::ErrorTerminated(reason.into(), Position::NONE));
@@ -39,6 +50,11 @@ impl Page {
         Ok(self.clone())
     }
 
+    fn open_with(&self, url: &str, engine: &str) -> Answer<Page> {
+        self.step(|session| session.switch(engine))?;
+        self.open(url)
+    }
+
     fn command(&self, words: &[&str]) -> Answer<String> {
         self.step(|session| session.perform(words))
     }
@@ -47,17 +63,20 @@ impl Page {
 /// Runs the script and closes the browser at its end, unless a human has the page.
 pub fn run(mut session: Session, engine_name: Option<String>, file: &str, args: &[&str]) -> Result<()> {
     session.refuse_locked()?;
-    let _reserved = session.reserve()?;
+    let reserved = session.reserve()?;
     if let Some(engine) = engine_name {
         session.switch(&engine)?;
     }
 
-    let page = Page(Rc::new(RefCell::new(session)));
+    let page = Page::new(session);
     let mut scope = Scope::new();
     scope.push_constant("args", args.iter().map(|a| Dynamic::from(a.to_string())).collect::<Array>());
-    let result = engine(&page).run_file_with_scope(&mut scope, file.into());
-    let session = page.0.borrow();
-    let closed = if session.is_locked()? { Ok(()) } else { session.close() };
+    let script = Arc::new(OnceLock::new());
+    let engine = engine(&page, &script);
+    let result = engine
+        .compile_file(file.into())
+        .and_then(|ast| engine.run_ast_with_scope(&mut scope, script.get_or_init(|| ast)));
+    let closed = page.session().finish(reserved);
     result.map_err(|error| match error.unwrap_inner() {
         // Rhai prints this one without the reason.
         EvalAltResult::ErrorTerminated(reason, _) => format!("{file}: {reason}"),
@@ -66,7 +85,55 @@ pub fn run(mut session: Session, engine_name: Option<String>, file: &str, args: 
     closed
 }
 
-fn engine(page: &Page) -> Engine {
+/// Calls `work` with every item of `list`, on up to `browsers` browsers at once. Gives the answers in
+/// the order of the list. The first error lets the running calls end and starts no other.
+fn parallel(
+    engine: &Engine,
+    script: &AST,
+    main: &Page,
+    list: Array,
+    browsers: i64,
+    work: &FnPtr,
+) -> Answer<Array> {
+    let browsers =
+        usize::try_from(browsers).ok().filter(|n| *n > 0).ok_or("parallel needs at least 1 browser")?;
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let answers = Mutex::new(vec![Dynamic::UNIT; list.len()]);
+    let drive = |number: usize| -> Answer<()> {
+        let session = main.session().sibling(number)?;
+        session.refuse_locked()?;
+        let reserved = session.reserve()?;
+        let page = Page::new(session);
+        let result = loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = list.get(index).filter(|_| !failed.load(Ordering::Relaxed)) else {
+                break Ok(());
+            };
+            match work.call::<Dynamic>(engine, script, (page.clone(), item.clone())) {
+                Ok(answer) => answers.lock().unwrap_or_else(PoisonError::into_inner)[index] = answer,
+                Err(error) => break Err(error),
+            }
+        };
+        failed.fetch_or(result.is_err(), Ordering::Relaxed);
+        let closed = page.session().finish(reserved);
+        result?;
+        Ok(closed?)
+    };
+    let drive = &drive;
+    let ends: Vec<Answer<()>> = thread::scope(|scope| {
+        let drivers: Vec<_> =
+            (1..=browsers.min(list.len())).map(|number| scope.spawn(move || drive(number))).collect();
+        drivers
+            .into_iter()
+            .map(|driver| driver.join().unwrap_or_else(|_| Err("a browser of parallel crashed".into())))
+            .collect()
+    });
+    ends.into_iter().collect::<Answer<()>>()?;
+    Ok(answers.into_inner().unwrap_or_else(PoisonError::into_inner))
+}
+
+fn engine(page: &Page, script: &Arc<OnceLock<AST>>) -> Engine {
     let mut engine = Engine::new();
     engine.on_progress(|_| STOPPED.load(Ordering::Relaxed).then(|| "stopped".into()));
     engine.on_print(say);
@@ -76,9 +143,18 @@ fn engine(page: &Page) -> Engine {
     engine.register_fn("open", move |url: &str| opened.open(url));
     let opened = page.clone();
     engine.register_fn("open", move |url: &str, engine: &str| -> Answer<Page> {
-        opened.step(|session| session.switch(engine))?;
-        opened.open(url)
+        opened.open_with(url, engine)
     });
+    engine.register_fn("open", |page: &mut Page, url: &str| page.open(url));
+    engine.register_fn("open", |page: &mut Page, url: &str, engine: &str| page.open_with(url, engine));
+    let (main, script) = (page.clone(), script.clone());
+    engine.register_fn(
+        "parallel",
+        move |context: NativeCallContext, list: Array, browsers: i64, work: FnPtr| -> Answer<Array> {
+            let script = script.get().ok_or("parallel needs a running script")?;
+            parallel(context.engine(), script, &main, list, browsers, &work)
+        },
+    );
 
     for (name, command) in
         [("title", &["get", "title"][..]), ("url", &["get", "url"]), ("snapshot", &["snapshot"])]

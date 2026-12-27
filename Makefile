@@ -14,6 +14,7 @@ integration: build
 	go build -o dist/fixture ./integration/fixture
 	bash integration/fox.sh dist/fox dist/fixture
 	bash integration/scripts.sh dist/fox dist/fixture
+	bash integration/agents.sh dist/fox dist/fixture
 
 # The command, and the skill that tells agents about it.
 install: build

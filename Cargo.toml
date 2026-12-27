@@ -9,6 +9,8 @@ lto = true
 strip = true
 
 [dependencies]
+chacha20poly1305 = { version = "0.11", features = ["getrandom"] }
 ctrlc = { version = "3.5", features = ["termination"] }
-rhai = { version = "1.27", features = ["serde"] }
+rhai = { version = "1.27", features = ["serde", "sync"] }
 serde_json = "1"
+sha2 = "0.11"

@@ -26,6 +26,8 @@ f open "$url/login" >/dev/null
 f fill "#user" tester >/dev/null
 f click "#signin" >/dev/null
 f wait "#month" >/dev/null
+f take >/dev/null
+human_returns default
 f close >/dev/null
 
 for month in 2026-11 2026-12; do

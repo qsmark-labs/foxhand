@@ -1,0 +1,52 @@
+name: ci
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The runner has Chrome and Rust. The rest comes with the versions fox is tested with.
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: |
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+          while IFS=$'\t' read -r name _ _ sum url; do
+            curl -fsSL --retry 3 -o "$HOME/.local/bin/$name" "$url"
+            sha256sum --check <<<"$sum  $HOME/.local/bin/$name"
+            chmod +x "$HOME/.local/bin/$name"
+          done <tools.tsv
+      - run: make test
+      - run: make integration
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fox-linux-x64
+          path: dist/fox
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fox-linux-x64
+      - run: |
+          mv fox fox-linux-x64
+          sha256sum fox-linux-x64 >fox-linux-x64.sha256
+          gh release create "$GITHUB_REF_NAME" fox-linux-x64 fox-linux-x64.sha256 --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
