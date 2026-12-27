@@ -30,6 +30,7 @@ for agent in one two; do
 done
 "$fox" status >"$work/status"
 is "status says how to give a page back" "$(grep -c 'waits for you: .*return$' "$work/status")" 2
+is "the started logins are private" "$(stat -c %a "$work/.agent-browser/sessions")" 700
 human_returns agent-one
 human_returns agent-two
 as one close >/dev/null
@@ -78,6 +79,14 @@ if timeout 40 tail --pid="$run" -f /dev/null; then :; else fail "a stopped paral
 if wait "$run"; then fail "a stopped parallel script reported success"; fi
 run=
 is "a stopped parallel script leaves nothing" "$(cd "$data" && echo *)" "logins.enc logins.lock"
+
+as one open "$url/login" >/dev/null
+as one take >/dev/null
+kill -9 "$(cat "$XDG_RUNTIME_DIR/agent-browser/agent-one.pid")"
+if as one open "$url/login" 2>"$work/err" >/dev/null; then fail "a crash opened the lock"; fi
+is "a crash does not open the lock" "$(grep -c 'a human has control' "$work/err")" 1
+human_returns agent-one
+is "return cleans up after the crash" "$(cd "$data" && echo *)" "logins.enc logins.lock"
 
 # Without a key nothing is written, and the login still works in the open browser.
 as one open "$url/login" >/dev/null

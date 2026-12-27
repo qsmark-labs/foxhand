@@ -82,6 +82,10 @@ pub fn run(mut session: Session, engine_name: Option<String>, file: &str, args: 
         EvalAltResult::ErrorTerminated(reason, _) => format!("{file}: {reason}"),
         _ => format!("{file}: {error}"),
     })?;
+    if STOPPED.load(Ordering::Relaxed) {
+        // The signal came during the last call.
+        return Err(format!("{file}: stopped"));
+    }
     closed
 }
 

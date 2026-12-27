@@ -17,6 +17,7 @@ fox --engine lightpanda open <url>           # light engine for reading, 27 to 6
 fox open <url>                               # Chromium, about 500 MB, needed for the rest
 fox snapshot -i                              # controls with refs like @e3
 fox click @e3; fox fill "#q" "text"; fox wait ".result"
+fox eval "document.title"                     # runs JavaScript in the page
 fox download "a.pdf-link" out/paper.pdf      # clicks it in the open page, keeps the original file
 fox close                                    # always: nothing else stops the browser
 ```

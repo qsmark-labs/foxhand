@@ -2,7 +2,7 @@
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, IsTerminal, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -122,6 +122,8 @@ impl Session {
         let start = start_file(&self.dir);
         let folder = start.parent().unwrap_or(&start);
         fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(at(folder))?;
+        // agent-browser may have made it, open to others.
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).map_err(at(folder))?;
         if let Some(state) = logins::load(self.root())? {
             for file in [self.dir.join(BEFORE), start] {
                 fs::write(&file, &state).map_err(at(&file))?;
@@ -172,6 +174,8 @@ impl Session {
         if old.is_none() && !closes(words) {
             starting = Some(claim(&self.dir, START_LOCK, true)?);
             if running(&self.dir).is_none() {
+                // A new folder would open the lock.
+                self.refuse_locked()?;
                 self.fill_folder()?;
             }
         }
@@ -335,8 +339,8 @@ impl Session {
         }
         self.set_policy(LOCK)?;
         // Commands of one session run in order, so this returns once the agent's last action is done.
-        self.run(&["get", "url"])
-            .and_then(|_| self.run(&["dashboard", "start"]))
+        self.call(self.browser(), &["get", "url"], "")
+            .and_then(|_| self.call(self.browser(), &["dashboard", "start"], ""))
             .map_err(|e| format!("session '{}' is locked, but {e}", self.name))?;
         say(&format!("You have control of session '{}': {DASHBOARD}", self.name));
         say(&format!("Give it back in a terminal with: fox --session {} return", self.name));
