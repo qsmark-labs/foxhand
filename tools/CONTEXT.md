@@ -1,5 +1,7 @@
 # Tools context contract
 
+> Not built. This layer describes a larger daemon. The current product is [README](../README.md) on the route of [ADR-0005](../principles/decisions/0005-rust-on-agent-browser.md).
+
 ## Inputs
 `systems/fitness.md`; applicable principle rule; `check-contracts.md`; actual product module and current task.
 

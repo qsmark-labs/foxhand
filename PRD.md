@@ -1,12 +1,12 @@
 # FOX — Product requirements and PSMT implementation plan
 
 **Revision:** 2026-12-26 / PSMT v2.0  
-**Status:** implementation-ready specification proposal; local full P0 target, first checkpoint prioritized; no implementation or runtime tests yet.  
+**Status:** the first working product is the Rust command in [README](README.md), route [ADR-0005](principles/decisions/0005-rust-on-agent-browser.md). The full P0 below is a proposal for a larger daemon and is not built.  
 **Target:** Linux amd64, local-first, single-user workstation, agent-driven browser workflows.  
 **Release hypothesis:** personal utility / reproducible open-source demo, not commercial hosting.  
 **Planning method:** weekend-product-research + psmt_planning from the supplied Product research project.
 
-The release target is full P0, with a sharply bounded first working checkpoint. Engine selection is conditional on evidence, not preset. A Go main binary and Linux-first are constraints; a later implementation instruction authorizes local reversible work under these defaults. If a stricter weekend deadline is specified, stop at an honestly labeled checkpoint without marking deferred tests green.
+The release target is full P0, with a sharply bounded first working checkpoint. Engine selection is conditional on evidence, not preset. A Rust or Go main binary and Linux-first are constraints; a later implementation instruction authorizes local reversible work under these defaults. If a stricter weekend deadline is specified, stop at an honestly labeled checkpoint without marking deferred tests green.
 
 ## Product thesis
 
@@ -34,18 +34,18 @@ Start with F00 (bounded OSS feasibility and route selection), U00 (domain-first 
 
 ### Release-level and market check
 
-Start as a personal utility/OSS demo with one install command sequence, one verified scenario and clear limitations. No payment, SaaS, user acquisition automation or public exposure in P0. Hypothesis: a deterministic handoff plus local artifacts saves enough time to adopt over stock PinchTab, GSD or agent-browser. Validate with 3–5 consenting developers using the same fixture and their own authorized workflow; record task completion time, successful handoffs, error rate and preference versus the baseline. Initial success hypothesis: at least 3 of 5 finish without help and at least 2 choose to keep using FOX. This is a proposed threshold, not measured demand. If stock Go-compatible PinchTab suffices, prefer configuration or a focused upstream contribution over a redundant product. Rust substitutes require explicit permission to relax Go. No outreach without approval.
+Start as a personal utility/OSS demo with one install command sequence, one verified scenario and clear limitations. No payment, SaaS, user acquisition automation or public exposure in P0. Hypothesis: a deterministic handoff plus local artifacts saves enough time to adopt over stock PinchTab, GSD or agent-browser. Validate with 3–5 consenting developers using the same fixture and their own authorized workflow; record task completion time, successful handoffs, error rate and preference versus the baseline. Initial success hypothesis: at least 3 of 5 finish without help and at least 2 choose to keep using FOX. This is a proposed threshold, not measured demand. No outreach without approval.
 
 ### Source of truth and route
 
-This directory is the only canonical specification. R01–R07 and A01–A28 are stable IDs. A § reference names a numbered section in [boundaries](systems/boundaries.md), [fitness](systems/fitness.md), [review](methods/review.md) or the [contracts](systems/contracts/README.md). ADR-0004 supersedes ADR-0001 for route selection. Product contracts and acceptance tests apply regardless of the route.
+This directory is the only canonical specification. R01–R07 and A01–A28 are stable IDs. A § reference names a numbered section in [boundaries](systems/boundaries.md), [fitness](systems/fitness.md), [review](methods/review.md) or the [contracts](systems/contracts/README.md). ADR-0005 holds the route. Product contracts and acceptance tests apply regardless of the route.
 
 - Principles: [index](principles/README.md), [glossary](principles/glossary.md), [ADRs](principles/decisions/README.md).
 - Systems: [domain](systems/domain-sheet.md), [boundaries](systems/boundaries.md), [contract index](systems/contracts/README.md), [fitness](systems/fitness.md), [bottleneck](systems/bottleneck.md), [research](systems/research.md).
 - Methods: [grilling](methods/grilling.md), [selection](methods/selection.md), [UI-first](methods/ui-first.md), [slices](methods/slices.md), [review](methods/review.md), [bootstrap](methods/bootstrap.md).
-- Tools: [check mapping](tools/README.md), [check contracts](tools/check-contracts.md). Planned Go enforcement, not pre-implemented binaries.
+- Tools: [check mapping](tools/README.md), [check contracts](tools/check-contracts.md). Planned, not implemented.
 - Evidence: [initial status](output/status.md). All research and tests must be distinguished from actual implementation evidence.
 
 ### Implementation prompt
 
-Read `AGENTS.md` and `PRD.md`, then execute F00 and the [selection method](methods/selection.md). When the user instructs implementation, proceed autonomously with the authorized reversible route and ordered vertical slices, reusing passing functions rather than rewriting them. Do not stop after planning. Implement the full P0 or report a concrete blocked requirement; preserve the first complete checkpoint. Inspect the repo, preserve existing work, use one Go-compatible control plane plus the separately installed standard headless browser. Run real locally authorized tests; no mock-only release. Follow mechanical guards and exact task pass/fail tests. Do not auto-modify principles, relax Go or add P1/P2. Report actual results, blocked requirements and measured costs. No push, publish or deploy without authorization. Stop affected work only at a real safety/feasibility or unauthorized material decision; use reasonable reversible defaults without waiting for another planning round.
+Read `AGENTS.md` and `README.md`. Work on what the owner asks for, on the route of ADR-0005. The slices and the full P0 start only when the owner says so.

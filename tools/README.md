@@ -1,4 +1,6 @@
-# Go enforcement catalog (planned, not implemented)
+# Enforcement catalog (planned, not implemented)
+
+> Not built. This layer describes a larger daemon. The current product is [README](../README.md) on the route of [ADR-0005](../principles/decisions/0005-rust-on-agent-browser.md).
 
 | Tool / invocation | Rule | Runs |
 |---|---|---|

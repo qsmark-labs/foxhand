@@ -1,6 +1,6 @@
 # ADR-0004 — Reuse before constructing FOX (supersedes ADR-0001 stack choice)
 
-**Status:** proposed v2 implementation policy; founder still owns changes to durable scope/constraints. This package is a planning artifact. A later instruction to implement it authorizes the reversible local decision tree below, not publication or constraint relaxation.
+**Status:** superseded for the route by [ADR-0005](0005-rust-on-agent-browser.md). Was: proposed v2 implementation policy; founder still owns changes to durable scope/constraints. This package is a planning artifact. A later instruction to implement it authorizes the reversible local decision tree below, not publication or constraint relaxation.
 
 **Context:** PinchTab already provides Go orchestration, semantic refs and documented tab handoff; GSD provides explicit collaboration and agent-browser provides a mature CLI/stream. Blood is promising but externally unaudited; its workers are not a security sandbox. See [research](../../systems/research.md).
 
