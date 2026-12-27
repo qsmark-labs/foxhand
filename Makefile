@@ -16,8 +16,5 @@ integration: build
 	bash integration/scripts.sh dist/fox dist/fixture
 	bash integration/agents.sh dist/fox dist/fixture
 
-# The command, and the skill that tells agents about it.
-install: build
-	install -Dm755 dist/fox $(HOME)/.local/bin/fox
-	install -Dm644 skill/SKILL.md $(HOME)/.claude/skills/fox/SKILL.md
-	install -Dm755 examples/papers.rhai $(HOME)/.claude/skills/fox/papers.rhai
+install:
+	bash install.sh

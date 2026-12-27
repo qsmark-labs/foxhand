@@ -5,7 +5,8 @@ As of 2026-12-27: research is upstream documentation, not executed tests. F00 ra
 | Task | State | Evidence |
 |---|---|---|
 | F00 | DONE, route B approved | [selection.md](selection.md) |
-| `fox` command | DONE, `make integration` passes | [fox.sh](../integration/fox.sh), [scripts.sh](../integration/scripts.sh) |
+| `fox` command | DONE, `make integration` passes | [fox.sh](../integration/fox.sh), [scripts.sh](../integration/scripts.sh), [agents.sh](../integration/agents.sh) |
+| Install and CI | `install.sh` works; the CI file never ran, because nothing is published | [ci.yml](../.github/workflows/ci.yml) |
 | U00, S00–S06 | NOT_PLANNED | the larger daemon, see [ADR-0005](../principles/decisions/0005-rust-on-agent-browser.md) |
 
 Next: a first real paper list.

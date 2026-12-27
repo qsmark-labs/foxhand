@@ -22,7 +22,9 @@ fox close                                    # always: nothing else stops the br
 ```
 
 - The rest of the commands are agent-browser's: `fox <command> --help`.
-- `--session <name>` keeps two jobs apart. Use your own name, because `default` is shared.
+- You have your own page, named after your session. A subagent shares that name with its parent, so
+  a subagent adds `--session <own-name>` to every command.
+- `fox status` shows every open browser and its memory. Close yours, leave the others alone.
 - A click takes about 2 s, since the pointer moves like a person. `--input-mode instant` on your
   own test pages.
 - "is covered by" in an error is mostly a cookie banner: click its button, then `fox wait` for your
@@ -40,6 +42,9 @@ page.wait("#invoice");
 try { page.download("#invoice", "out/invoice.pdf"); }
 catch (error) { page.handoff(`Sign in, please: ${error}`); page.download("#invoice", "out/invoice.pdf"); }
 ```
+
+For many pages, `parallel(list, 6, |page, item| { page.open(item); page.title() })` runs six
+browsers at once (250 MB each) and returns the answers in order.
 
 Calls: `open(url)`, `open(url, "lightpanda")`, `page.click`, `fill`, `press`, `wait`, `title`, `url`,
 `text`, `value`, `snapshot`, `js`, `download`, `screenshot`, `handoff`, `run([...])` for any other
@@ -62,7 +67,8 @@ Never ask for a password or a code and never type one, because it would stay in 
 3. Until then every command on that session is refused. That is the design, so wait, and do not
    look for a way around it.
 
-The login is kept for the next run, so ask once per site.
+The login is kept, encrypted, for every later session and script, so ask once per site. A login
+made without `fox handoff` is gone after `fox close`.
 
 ## Hold back
 

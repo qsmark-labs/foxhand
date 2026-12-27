@@ -8,15 +8,22 @@ Agents drive a browser well until a page needs a login, a file, or the same step
 
 `fox` is a small Rust command on top of stock [agent-browser](https://github.com/vercel-labs/agent-browser) 0.45.1. The rest of the specification is not built.
 
-It needs `agent-browser` and Chromium on `PATH`. `make install` puts `fox` into `~/.local/bin` and its agent skill, [skill/SKILL.md](skill/SKILL.md), into `~/.claude/skills/fox`.
+```bash
+./install.sh                  # fox, agent-browser 0.45.1 and Lightpanda 1.0.11 into ~/.local/bin, the agent skill into ~/.claude/skills/fox
+qsm-secrets set fox-logins    # the key for the logins: a long random text, asked once and kept in your keyring
+fox doctor                    # tries both engines and names what is missing
+```
+
+It runs on Linux x86_64 and needs Chromium, and Rust to build it. The tools are installed only with the checksums in [tools.tsv](tools.tsv).
 
 ```bash
-fox open https://example.com          # any agent-browser command, in a session that keeps its login
+fox open https://example.com          # any agent-browser command, in the agent's own session
 fox download "a.invoice" invoice.pdf  # saves the original file, the page stays open
 fox take                              # the agent is locked out, a human works in the live page
 fox return                            # from a terminal: the agent continues in the same page
 fox --engine lightpanda open <url>    # a light engine, until the next close or --engine
 fox handoff "Sign in, please"         # in a script: notify a human, take, wait for the return
+fox status                            # every open browser, its memory, and what waits for a human
 fox close                             # stops the browser; nothing stops it by itself
 ```
 
@@ -25,8 +32,10 @@ fox close                             # stops the browser; nothing stops it by i
 - The agent picks the engine with `--engine`, also inside a script. The login moves along, the open page does not. Every engine must be on `PATH`.
   - `chrome` (default) does everything at about 500 MB.
   - `lightpanda` reads, fills forms and downloads attachments at 27 to 66 MB. It fails on a PDF that opens in the tab and cannot be taken over.
-- `--session <name>` keeps logins and pages apart. The default is `default`.
-- State is in `~/.local/share/fox/<session>`, saved logins in `~/.agent-browser`, not encrypted unless `AGENT_BROWSER_ENCRYPTION_KEY` is set.
+- Every agent has its own page: the session is named after `CLAUDE_CODE_SESSION_ID`. Another program sets `AGENT_BROWSER_SESSION`. `--session <name>` picks one by hand, and subagents need it, because they share the id of their parent. Without any of these it is `default`.
+- All sessions start with the same logins. `fox return` adds what the human signed in to, so one handoff per site is enough for all agents. An agent cannot change or lose them. A login made without a handoff ends with the browser.
+- The logins are one encrypted file, `~/.local/share/fox/logins.enc`. Without the key nothing is saved and `fox return` says so. A site that keeps its login only in IndexedDB asks again after every close.
+- An open browser has its files in `~/.local/share/fox/<session>` and `~/.agent-browser/sessions`, readable for your user. They are removed when it closes, or after a crash at the next start.
 - During a takeover the agent can neither act nor read, so it does not see a password being typed. Other sessions go on, but not with `batch`, `dashboard`, `close --all` or an address on port 4848, which is the live page. The lock stops an agent that uses `fox`. An agent that calls agent-browser directly or edits the policy file gets around it.
 
 ## Scripts
@@ -45,6 +54,8 @@ catch (error) { page.handoff(`Sign in, please: ${error}`); }
 |---|---|
 | `open(url)`, `open(url, engine)` | opens the page, on `"chrome"` or `"lightpanda"` |
 | `page.click(selector)`, `page.fill(selector, text)`, `page.press(key)` | act |
+| `parallel(list, browsers, \|page, item\| ...)` | calls the function with every item, on that many browsers at once, about 250 MB each; gives the answers in the order of the list |
+| `page.open(url)`, `page.open(url, engine)` | the same as `open`, for the `page` of `parallel` |
 | `page.wait(selector)`, `page.wait(milliseconds)` | wait |
 | `page.title()`, `page.url()`, `page.text(selector)`, `page.value(selector)`, `page.snapshot()` | return text |
 | `page.js(code)` | runs JavaScript in the page and returns its value |
@@ -55,7 +66,8 @@ catch (error) { page.handoff(`Sign in, please: ${error}`); }
 | `args`, `read_tsv(file)`, `exists(file)` | arguments, a table whose first line names the columns, a check for a file |
 
 - A failed call throws, `catch` gets the reason. A human who runs `fox take` ends the script, past any `catch`.
-- A script has its own session named like its file, so its logins are kept for the next run. `--session` picks another one.
+- A script has its own session named like its file. `--session` picks another one. The browsers of `parallel` add a number to it.
+- The first error inside `parallel` lets the running calls end, starts no other and throws.
 - The browser is closed at the end of the script, also after an error or Ctrl-C. Only a human who ran `fox take` keeps it. Ctrl-C ends a handoff and closes its page.
 - A `kill` takes effect when the running command is done.
 - A download that takes over 30 seconds fails. The limit is agent-browser's.
