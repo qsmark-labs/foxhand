@@ -1,6 +1,6 @@
 ---
 name: fox
-description: "Use when a task needs a real browser: read a page built by JavaScript, click and fill a page, download PDFs or files from a site, log in to a site, repeat the same steps over many pages, or write a script that does it without an agent. Prefer it over qsm-web:browserbox, which is only for a page that must stay in a container. Triggers: open it in a browser, the page is empty without JavaScript, download these papers, stahni ty PDF, get the invoice from this site, automate this site, write a browser script, log in to this site, prihlas se, take over the browser, fox. Not for a search or a plain page: WebFetch and the web-ladder skill."
+description: "Use for any work in a real browser, before Claude in Chrome, Playwright, Selenium or a script of your own: open, click, fill, log in, download PDFs and files, or write a script that repeats it over many pages. Runs headless, keeps logins, and hands the page to the person for a login or a captcha. Triggers: download these papers, stahni PDF, skript na stahovani, get the invoice from this site, log in to this site, prihlas se, automate this site, scrape, browser script, fox. Not for a plain search or page: web-ladder."
 ---
 
 # fox
