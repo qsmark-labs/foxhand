@@ -1,4 +1,4 @@
-.PHONY: build test integration
+.PHONY: build test integration install
 
 build:
 	cargo build --release --locked
@@ -14,3 +14,9 @@ integration: build
 	go build -o dist/fixture ./integration/fixture
 	bash integration/fox.sh dist/fox dist/fixture
 	bash integration/scripts.sh dist/fox dist/fixture
+
+# The command, and the skill that tells agents about it.
+install: build
+	install -Dm755 dist/fox $(HOME)/.local/bin/fox
+	install -Dm644 skill/SKILL.md $(HOME)/.claude/skills/fox/SKILL.md
+	install -Dm755 examples/papers.rhai $(HOME)/.claude/skills/fox/papers.rhai

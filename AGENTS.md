@@ -1,6 +1,5 @@
 # FOX — repository map
 
-
 FOX is a small Rust command over the stock agent-browser binary, see
 [ADR-0005](principles/decisions/0005-rust-on-agent-browser.md). [README.md](README.md) is the product contract.
 
@@ -15,6 +14,7 @@ Commands:
 - `make build` — build dist/fox
 - `make test` — format check and lint
 - `make integration` — real browser tests, no skips
+- `make install` — put `fox` and its agent skill into the home directory, only when the owner asks
 
 Definition of done: `make test` and `make integration` pass, a new behaviour has a check in
 `integration/`, README and `output/status.md` match. Do not equate a compiled binary or a

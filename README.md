@@ -8,7 +8,7 @@ Agents drive a browser well until a page needs a login, a file, or the same step
 
 `fox` is a small Rust command on top of stock [agent-browser](https://github.com/vercel-labs/agent-browser) 0.45.1. The rest of the specification is not built.
 
-It needs `agent-browser` and Chromium on `PATH`. Build it with `make build`, the result is `dist/fox`.
+It needs `agent-browser` and Chromium on `PATH`. `make install` puts `fox` into `~/.local/bin` and its agent skill, [skill/SKILL.md](skill/SKILL.md), into `~/.claude/skills/fox`.
 
 ```bash
 fox open https://example.com          # any agent-browser command, in a session that keeps its login
