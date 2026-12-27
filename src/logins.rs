@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::Result;
-use crate::session::at;
+use crate::session::{at, hold};
 
 /// The name of the key in `qsm-secrets`. Only the person stores it.
 const KEY: &str = "fox-logins";
@@ -45,11 +45,9 @@ pub fn load(root: &Path) -> Result<Option<Vec<u8>>> {
 }
 
 /// Adds what `now` has new against `start`, the state the browser began with. Logins that other
-/// sessions kept in the meantime stay.
-pub fn add(root: &Path, start: Option<&[u8]>, now: &[u8]) -> Result<()> {
-    let lock = root.join("logins.lock");
-    let held = fs::File::create(&lock).map_err(at(&lock))?;
-    held.lock().map_err(at(&lock))?;
+/// sessions kept in the meantime stay, except for the site of `url`, where the human was last.
+pub fn add(root: &Path, start: Option<&[u8]>, now: &[u8], url: &str) -> Result<()> {
+    let _held = hold(root, "logins.lock")?;
     let start = start.map_or(Ok(json!({})), parse)?;
     let now = parse(now)?;
     let mut kept = load(root)?.map_or(Ok(json!({})), |text| parse(&text))?;
@@ -57,8 +55,12 @@ pub fn add(root: &Path, start: Option<&[u8]>, now: &[u8]) -> Result<()> {
         let old = entries(&start, list);
         let mut all = entries(&kept, list).to_vec();
         for entry in entries(&now, list).iter().filter(|entry| !old.contains(entry)) {
-            all.retain(|other| names.iter().any(|name| other[name] != entry[name]));
-            all.push(entry.clone());
+            let is_same = |other: &Value| names.iter().all(|name| other[name] == entry[name]);
+            let newer = all.iter().any(|other| is_same(other) && !old.contains(other));
+            if !newer || belongs(entry, url) {
+                all.retain(|other| !is_same(other));
+                all.push(entry.clone());
+            }
         }
         kept[list] = all.into();
     }
@@ -67,6 +69,17 @@ pub fn add(root: &Path, start: Option<&[u8]>, now: &[u8]) -> Result<()> {
     let new = root.join("logins.new");
     fs::write(&new, [&nonce[..], &text].concat()).map_err(at(&new))?;
     fs::rename(&new, path(root)).map_err(at(&new))
+}
+
+/// Whether a cookie or a storage entry is one of the site at `url`.
+fn belongs(entry: &Value, url: &str) -> bool {
+    let host = url.split('/').nth(2).unwrap_or("").rsplit('@').next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or("");
+    let domain = entry["domain"].as_str().map(|domain| domain.trim_start_matches('.'));
+    let site =
+        domain.is_some_and(|d| host.strip_suffix(d).is_some_and(|sub| sub.is_empty() || sub.ends_with('.')));
+    let origin = entry["origin"].as_str().and_then(|origin| url.strip_prefix(origin));
+    site || origin.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn path(root: &Path) -> PathBuf {

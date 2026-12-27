@@ -64,8 +64,9 @@ impl Page {
 pub fn run(mut session: Session, engine_name: Option<String>, file: &str, args: &[&str]) -> Result<()> {
     session.refuse_locked()?;
     let reserved = session.reserve()?;
-    if let Some(engine) = engine_name {
-        session.switch(&engine)?;
+    if let Some(Err(error)) = engine_name.map(|engine| session.switch(&engine)) {
+        session.finish(reserved)?;
+        return Err(error);
     }
 
     let page = Page::new(session);
@@ -119,10 +120,16 @@ fn parallel(
                 Err(error) => break Err(error),
             }
         };
+        // Known before the browser closes, so that the others start nothing more.
         failed.fetch_or(result.is_err(), Ordering::Relaxed);
         let closed = page.session().finish(reserved);
         result?;
         Ok(closed?)
+    };
+    let drive = |number| {
+        let end = drive(number);
+        failed.fetch_or(end.is_err(), Ordering::Relaxed);
+        end
     };
     let drive = &drive;
     let ends: Vec<Answer<()>> = thread::scope(|scope| {

@@ -2,7 +2,7 @@
 // Usage: papers.rhai <list.tsv> <directory>
 // Downloads the PDFs of a list with the columns file, url, before and button.
 // button is the selector of the download button, before is one to click first, such as a cookie banner, or empty.
-// Runs alone first, on up to 6 browsers of about 250 MB each. Then it asks a human once per site that failed, and tries that site again.
+// Runs alone first, on up to 6 sites at once with a browser of about 250 MB each. Then it asks a human once per site that failed, and tries that site again.
 // Run it again to continue: files that are already there are skipped.
 
 fn fetch(page, paper, dir) {
@@ -33,9 +33,17 @@ for paper in papers {
     names.push(paper.file);
 }
 
-let wanted = papers.filter(|paper| !exists(`${dir}/${paper.file}`));
-let failed = parallel(wanted, 6, |page, paper| if fetch(page, paper, dir) { () } else { paper });
-failed.retain(|paper| paper != ());
+// A site gets one browser at a time, because more of them end in "429 Too Many Requests".
+let sites = #{};
+for paper in papers {
+    let site = paper.url.split("/")[2];
+    if !(site in sites) { sites[site] = []; }
+    if !exists(`${dir}/${paper.file}`) { sites[site].push(paper); }
+}
+let failed = [];
+for papers in parallel(sites.values(), 6, |page, papers| papers.filter(|paper| !fetch(page, paper, dir))) {
+    failed += papers;
+}
 
 let page = if failed.len() > 0 { open("about:blank") };
 let asked = [];

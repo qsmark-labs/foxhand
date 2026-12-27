@@ -2,21 +2,19 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::Result;
 use crate::logins;
-use crate::session::{DASHBOARD, Session, engine_of, has_script, locked, message, running, say, sessions};
+use crate::session::{
+    DASHBOARD, Session, address, engine_of, has_script, locked, message, running, say, sessions,
+};
 
 /// The versions fox was tested with. `install.sh` reads the same file.
 const TOOLS: &str = include_str!("../tools.tsv");
-/// A page that is still working on a command does not tell its address in this time.
-const PATIENCE: Duration = Duration::from_secs(2);
-
 /// One line per session with a browser, a script or a waiting human.
 pub fn status(root: &Path) -> Result<()> {
     let processes = processes();
@@ -52,7 +50,10 @@ fn line(dir: &Path, processes: &HashMap<u32, Vec<u32>>) -> Option<String> {
         _ => "agent",
     };
     let (memory, page) = match daemon {
-        Some(pid) => (format!("{} MB", memory(pid, processes) / 1024), address(&name)),
+        Some(pid) => (
+            format!("{} MB", memory(pid, processes) / 1024),
+            address(dir).ok().flatten().unwrap_or("busy".to_owned()),
+        ),
         None => ("-".to_owned(), "no browser".to_owned()),
     };
     let engine = engine_of(dir).unwrap_or("-".to_owned());
@@ -64,29 +65,6 @@ fn line(dir: &Path, processes: &HashMap<u32, Vec<u32>>) -> Option<String> {
         );
     }
     Some(line)
-}
-
-/// The address of the open page. The lock allows this one question.
-fn address(session: &str) -> String {
-    let child = Command::new("agent-browser")
-        .args(["--session", session, "get", "url"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else { return "?".to_owned() };
-    let start = Instant::now();
-    while child.try_wait().is_ok_and(|end| end.is_none()) {
-        if start.elapsed() > PATIENCE {
-            let _ = child.kill();
-            let _ = child.wait();
-            return "busy".to_owned();
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    let mut text = String::new();
-    let _ = child.stdout.take().map(|mut out| out.read_to_string(&mut text));
-    text.trim().to_owned()
 }
 
 /// The children of every process.

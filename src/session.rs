@@ -1,7 +1,9 @@
 //! One browser session: its folder, engine, lock and commands. The folder lives as long as the browser.
 
+use std::ffi::OsString;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, IsTerminal, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
@@ -19,7 +21,7 @@ const LOCK: &str = r#"{"default":"deny","allow":["url"]}"#;
 /// Ends a stopped handoff: the page is closed before anybody can read it.
 const CLOSING: &str = r#"{"default":"deny","allow":["close"]}"#;
 /// `return` keeps the login before the agent may go on.
-const SAVING: &str = r#"{"default":"deny","allow":["state_save"]}"#;
+const SAVING: &str = r#"{"default":"deny","allow":["state_save","url"]}"#;
 /// Chromium downloads a PDF instead of showing it in the tab.
 const PREFERENCES: &str = r#"{"plugins":{"always_open_pdf_externally":true}}"#;
 pub const DASHBOARD: &str = "http://localhost:4848";
@@ -38,8 +40,12 @@ const BEFORE: &str = "before.json";
 const START_LOCK: &str = "start.lock";
 /// Held as long as a script uses the session.
 const SCRIPT_LOCK: &str = "script.lock";
+/// Names the folder with the socket of the daemon.
+const SOCKETS: &str = "sockets";
 /// What a human was asked to do.
 const MESSAGE: &str = "message";
+/// A page that is still working on a command does not tell its address in this time.
+const PATIENCE: Duration = Duration::from_secs(2);
 /// A browser that was told to close is gone within this time.
 const CLOSE_TIME: Duration = Duration::from_secs(15);
 /// Set by Ctrl-C while a script runs, and when nobody reads its output any more. The script then ends and cleans up.
@@ -70,7 +76,12 @@ impl Session {
 
     /// Another session for the same script.
     pub fn sibling(&self, number: usize) -> Result<Self> {
-        Self::open(self.root(), format!("{}-{number}", self.name), None, Some(self.input.clone()))
+        Self::open(
+            self.root(),
+            format!("{}-{number}", self.name),
+            Some(self.engine.clone()),
+            Some(self.input.clone()),
+        )
     }
 
     /// Uses another engine from now on. An open browser is replaced, and its login goes along.
@@ -80,21 +91,29 @@ impl Session {
         if engine == self.engine {
             return Ok(());
         }
-        let old = running(&self.dir);
-        let starting = old.map(|_| claim(&self.dir, START_LOCK, true)).transpose()?;
-        if let Some(pid) = old {
+        if running(&self.dir).is_none() {
+            self.engine = engine;
+            return Ok(());
+        }
+        let starting = claim(&self.dir, START_LOCK, true)?;
+        let replaced = self.replace(engine);
+        drop(starting);
+        settle(&self.dir)?;
+        replaced
+    }
+
+    /// Closes the browser and starts the other engine with the login of the first.
+    fn replace(&mut self, engine: String) -> Result<()> {
+        if let Some(pid) = running(&self.dir) {
             let start = start_file(&self.dir);
             self.call(self.browser(), &["state", "save", &start.to_string_lossy()], "")?;
             self.call(self.browser(), &["close"], "")?;
             wait_for_end(pid)?;
         }
         self.engine = engine;
-        if starting.is_some() {
-            self.new_profile()?;
-            // It starts now, because a folder without a browser is removed.
-            self.call(self.browser(), &["open", "about:blank"], "")?;
-        }
-        Ok(())
+        self.new_profile()?;
+        // It starts now, because a folder without a browser is removed.
+        self.call(self.browser(), &["open", "about:blank"], "").map(drop)
     }
 
     /// An empty profile for the engine of this session.
@@ -115,8 +134,12 @@ impl Session {
 
     /// Fills the folder for a browser that is about to start.
     fn fill_folder(&self) -> Result<()> {
+        // A new folder would open the lock.
+        self.refuse_locked()?;
         sweep(self.root(), &self.dir)?;
         empty(&self.dir)?;
+        let (file, sockets) = (self.dir.join(SOCKETS), socket_dir(&self.dir));
+        fs::write(&file, sockets.as_os_str().as_bytes()).map_err(at(&file))?;
         self.set_policy(ALLOW)?;
         self.new_profile()?;
         let start = start_file(&self.dir);
@@ -148,7 +171,7 @@ impl Session {
         command
             .args(["--input-mode", &self.input])
             .env("AGENT_BROWSER_SESSION", &self.name)
-            .env("AGENT_BROWSER_SOCKET_DIR", socket_dir())
+            .env("AGENT_BROWSER_SOCKET_DIR", socket_dir(&self.dir))
             .env("AGENT_BROWSER_ENGINE", &self.engine)
             .env("AGENT_BROWSER_ACTION_POLICY", self.policy())
             .env("AGENT_BROWSER_IDLE_TIMEOUT_MS", "0")
@@ -169,22 +192,20 @@ impl Session {
     /// Runs `work`, with a filled folder when it is what starts the browser, and removes the folder
     /// of a browser that is gone afterwards.
     fn with_browser<T>(&self, words: &[&str], work: impl FnOnce(Command) -> Result<T>) -> Result<T> {
+        let starting = if running(&self.dir).is_none() || closes(words) {
+            claim(&self.dir, START_LOCK, true)?
+        } else {
+            None
+        };
         let old = running(&self.dir);
-        let mut starting = None;
-        if old.is_none() && !closes(words) {
-            starting = Some(claim(&self.dir, START_LOCK, true)?);
-            if running(&self.dir).is_none() {
-                // A new folder would open the lock.
-                self.refuse_locked()?;
-                self.fill_folder()?;
-            }
-        }
-        let done = work(self.browser());
+        let filled = if old.is_none() && !closes(words) { self.fill_folder() } else { Ok(()) };
+        let done = filled.and_then(|()| work(self.browser()));
+        let ended = match old {
+            Some(pid) if closes(words) && done.is_ok() => wait_for_end(pid),
+            _ => Ok(()),
+        };
         drop(starting);
-        if closes(words) && done.is_ok() {
-            old.map_or(Ok(()), wait_for_end)?;
-        }
-        settle(&self.dir)?;
+        ended.and(settle(&self.dir))?;
         done
     }
 
@@ -277,8 +298,11 @@ impl Session {
     fn unlock(&self) -> Result<()> {
         self.set_policy(ALLOW)?;
         remove(&self.dir.join(MESSAGE))?;
-        if !any_locked(self.root())? {
-            self.call(self.browser(), &["dashboard", "stop"], "")?;
+        {
+            let _held = hold(self.root(), "live.lock")?;
+            if !any_locked(self.root())? {
+                self.call(self.browser(), &["dashboard", "stop"], "")?;
+            }
         }
         settle(&self.dir)
     }
@@ -286,6 +310,7 @@ impl Session {
     /// Adds the login a human made to the ones all sessions share.
     fn keep_login(&self) -> Result<()> {
         let (before, now) = (self.dir.join(BEFORE), self.dir.join("now.json"));
+        let url = self.call(self.browser(), &["get", "url"], "")?;
         self.call(self.browser(), &["state", "save", &now.to_string_lossy()], "")?;
         let start = match fs::read(&before) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -293,7 +318,7 @@ impl Session {
         };
         let state = fs::read(&now).map_err(at(&now))?;
         remove(&now)?;
-        logins::add(self.root(), start.as_deref(), &state)
+        logins::add(self.root(), start.as_deref(), &state, &url)
     }
 
     fn is_picker(&self, selector: &str) -> Result<bool> {
@@ -304,7 +329,7 @@ impl Session {
     fn guard(&self, words: &[&str]) -> Result<()> {
         // A batch hides its commands, and the live page of every session is open to any browser.
         let reaches = closes_all(words)
-            || matches!(command_of(words), Some("batch" | "dashboard"))
+            || commands(words).iter().any(|word| matches!(*word, "batch" | "dashboard"))
             || words.iter().any(|word| word.contains(DASHBOARD_PORT));
         if reaches && any_locked(self.root())? {
             return Err("a human has control of a session".to_owned());
@@ -317,8 +342,13 @@ impl Session {
         self.guard(words)?;
         let others = if closes_all(words) { sessions(self.root())? } else { Vec::new() };
         let ends: Vec<u32> = others.iter().filter_map(|dir| running(dir)).collect();
-        let status =
-            self.with_browser(words, |mut browser| browser.args(words).status().map_err(not_started))?;
+        let status = self.with_browser(words, |mut browser| {
+            let status = browser.args(words).status().map_err(not_started)?;
+            if closes(words) && !status.success() {
+                return Err("the browser was not closed".to_owned());
+            }
+            Ok(status)
+        })?;
         ends.into_iter().try_for_each(wait_for_end)?;
         others.iter().try_for_each(|dir| settle(dir))?;
         if !status.success() {
@@ -340,7 +370,10 @@ impl Session {
         self.set_policy(LOCK)?;
         // Commands of one session run in order, so this returns once the agent's last action is done.
         self.call(self.browser(), &["get", "url"], "")
-            .and_then(|_| self.call(self.browser(), &["dashboard", "start"], ""))
+            .and_then(|_| {
+                let _held = hold(self.root(), "live.lock")?;
+                self.call(self.browser(), &["dashboard", "start"], "")
+            })
             .map_err(|e| format!("session '{}' is locked, but {e}", self.name))?;
         say(&format!("You have control of session '{}': {DASHBOARD}", self.name));
         say(&format!("Give it back in a terminal with: fox --session {} return", self.name));
@@ -380,8 +413,14 @@ impl Session {
 
     /// Keeps a second script off this session for as long as the file is open.
     pub fn reserve(&self) -> Result<fs::File> {
-        claim(&self.dir, SCRIPT_LOCK, false)?
-            .ok_or_else(|| format!("another script uses session '{}'", self.name))
+        // `status` and a cleanup hold the lock for a moment.
+        for _ in 0..5 {
+            if let Some(file) = claim(&self.dir, SCRIPT_LOCK, false)? {
+                return Ok(file);
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        Err(format!("another script uses session '{}'", self.name))
     }
 
     /// Ends the work of a script: closes the browser, unless a human has the page.
@@ -406,10 +445,14 @@ impl Session {
             return Err(format!("nobody took session '{}'", self.name));
         }
         self.set_policy(SAVING)?;
-        let kept = if running(&self.dir).is_some() { self.keep_login() } else { Ok(()) };
+        let kept = if running(&self.dir).is_some() {
+            self.keep_login()
+        } else {
+            Err("the browser is gone".to_owned())
+        };
         self.unlock()?;
         say(&format!("The agent has control of session '{}'.", self.name));
-        kept.map_err(|e| format!("the login lasts only until this browser closes: {e}"))
+        kept.map_err(|e| format!("the login is not kept for later: {e}"))
     }
 }
 
@@ -437,13 +480,21 @@ fn one_of(known: &[&str], value: String) -> Result<String> {
     Err(format!("'{value}' is not one of: {}", known.join(", ")))
 }
 
-/// The command, past any flags in front of it.
-fn command_of<'a>(words: &[&'a str]) -> Option<&'a str> {
-    words.iter().copied().find(|word| !word.starts_with('-'))
+/// The words that can be the command. A word after a flag may also be the value of that flag.
+fn commands<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let mut found = Vec::new();
+    for (index, word) in words.iter().enumerate().filter(|(_, word)| !word.starts_with('-')) {
+        found.push(*word);
+        if index == 0 || !words[index - 1].starts_with('-') {
+            break;
+        }
+    }
+    found
 }
 
 fn closes(words: &[&str]) -> bool {
-    matches!(command_of(words), Some("close" | "quit" | "exit"))
+    commands(words).iter().any(|word| matches!(*word, "close" | "quit" | "exit"))
+        && !words.iter().any(|word| matches!(*word, "--help" | "-h"))
 }
 
 fn closes_all(words: &[&str]) -> bool {
@@ -487,8 +538,12 @@ pub fn sessions(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Where agent-browser keeps the files of its daemons.
-fn socket_dir() -> PathBuf {
+/// Where agent-browser keeps the files of the session's daemon. The folder remembers it, because
+/// another caller, such as cron, may have another environment.
+fn socket_dir(dir: &Path) -> PathBuf {
+    if let Ok(known) = fs::read(dir.join(SOCKETS)) {
+        return OsString::from_vec(known).into();
+    }
     let set = |name| env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
     set("AGENT_BROWSER_SOCKET_DIR")
         .or_else(|| set("XDG_RUNTIME_DIR").map(|dir| dir.join("agent-browser")))
@@ -497,7 +552,7 @@ fn socket_dir() -> PathBuf {
 
 /// The process of the session's daemon, which ends together with its browser.
 pub fn running(dir: &Path) -> Option<u32> {
-    let mut file = socket_dir().join(dir.file_name()?).into_os_string();
+    let mut file = socket_dir(dir).join(dir.file_name()?).into_os_string();
     file.push(".pid");
     let pid = fs::read_to_string(file).ok()?.trim().parse().ok()?;
     is_daemon(pid).then_some(pid)
@@ -513,18 +568,45 @@ fn is_agent_browser(program: &Path) -> bool {
 }
 
 fn wait_for_end(pid: u32) -> Result<()> {
-    wait_until(|| !is_daemon(pid), &format!("the browser of process {pid}"))
+    wait_until(CLOSE_TIME, || !is_daemon(pid), &format!("the browser of process {pid}"))
 }
 
-fn wait_until(is_gone: impl Fn() -> bool, what: &str) -> Result<()> {
+fn wait_until(limit: Duration, mut is_over: impl FnMut() -> bool, what: &str) -> Result<()> {
     let start = Instant::now();
-    while !is_gone() {
-        if start.elapsed() > CLOSE_TIME {
+    while !is_over() {
+        if start.elapsed() > limit {
             return Err(format!("{what} did not end"));
         }
         thread::sleep(Duration::from_millis(20));
     }
     Ok(())
+}
+
+/// Waits for a lock that all sessions share.
+pub fn hold(root: &Path, name: &str) -> Result<fs::File> {
+    let path = root.join(name);
+    let file = fs::File::create(&path).map_err(at(&path))?;
+    file.lock().map_err(at(&path))?;
+    Ok(file)
+}
+
+/// The address of the open page, None when the session is busy or its browser just closes.
+pub fn address(dir: &Path) -> Result<Option<String>> {
+    // Without the lock the question could start a new browser.
+    let Some(_starting) = claim(dir, START_LOCK, false)? else { return Ok(None) };
+    let (Some(_), Some(root), Some(name)) = (running(dir), dir.parent(), dir.file_name()) else {
+        return Ok(None);
+    };
+    let session = Session::open(root, name.to_string_lossy().into_owned(), None, None)?;
+    let mut browser = session.browser();
+    browser.args(["get", "url"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = browser.spawn().map_err(not_started)?;
+    if wait_until(PATIENCE, || !matches!(child.try_wait(), Ok(None)), "the question").is_err() {
+        child.kill().and_then(|()| child.wait()).map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_owned()))
 }
 
 /// Locks a file of a session. None when another process has it and `wait` is false.
@@ -586,7 +668,11 @@ fn stop_orphans(dir: &Path) -> Result<()> {
         let process = entry.path();
         let carries = marks.iter().any(|(file, mark)| {
             let text = fs::read(process.join(file)).unwrap_or_default();
-            text.split(|byte| b"\0 ".contains(byte)).any(|word| word == mark.as_bytes())
+            // Chromium also joins its arguments with spaces.
+            let is_mark = |part: &[u8]| {
+                part.strip_prefix(mark.as_bytes()).is_some_and(|end| matches!(end, [] | [0 | b' ', ..]))
+            };
+            (0..text.len()).any(|start| is_mark(&text[start..]))
         });
         // A command or the live page of all sessions may carry it too.
         let is_browser = fs::read_link(process.join("exe")).is_ok_and(|path| !is_agent_browser(&path));
@@ -594,7 +680,7 @@ fn stop_orphans(dir: &Path) -> Result<()> {
             let name = format!("process {}", entry.file_name().display());
             eprintln!("fox: stopping {name}, left by a crashed browser");
             let _ = Command::new("kill").arg("-9").arg(entry.file_name()).status();
-            wait_until(|| !process.exists(), &name)?;
+            wait_until(CLOSE_TIME, || !process.exists(), &name)?;
         }
     }
     Ok(())
@@ -622,11 +708,13 @@ fn sweep(root: &Path, starting: &Path) -> Result<()> {
             continue;
         }
         let Some(_start) = claim(&dir, START_LOCK, false)? else { continue };
-        let Some(_script) = claim(&dir, SCRIPT_LOCK, false)? else { continue };
-        if running(&dir).is_none() {
+        // Without a policy no browser was started here, and a script may just be reserving it.
+        if running(&dir).is_none() && policy(&dir).exists() && !has_script(&dir) {
             eprintln!("fox: removing {}, left by a crashed run", dir.display());
             empty(&dir)?;
-            fs::remove_dir_all(&dir).map_err(at(&dir))?;
+            if let Some(_script) = claim(&dir, SCRIPT_LOCK, false)? {
+                fs::remove_dir_all(&dir).map_err(at(&dir))?;
+            }
         }
     }
     Ok(())

@@ -68,6 +68,7 @@ catch (error) { page.handoff(`Sign in, please: ${error}`); }
 - A failed call throws, `catch` gets the reason. A human who runs `fox take` ends the script, past any `catch`.
 - A script has its own session named like its file. `--session` picks another one. The browsers of `parallel` add a number to it.
 - The first error inside `parallel` lets the running calls end, starts no other and throws.
+- Give `parallel` one item per site. Four browsers on one publisher got "429 Too Many Requests", one browser got all files.
 - The browser is closed at the end of the script, also after an error or Ctrl-C. Only a human who ran `fox take` keeps it. Ctrl-C ends a handoff and closes its page.
 - A `kill` takes effect when the running command is done.
 - A download that takes over 30 seconds fails. The limit is agent-browser's.

@@ -45,7 +45,8 @@ catch (error) { page.handoff(`Sign in, please: ${error}`); page.download("#invoi
 ```
 
 For many pages, `parallel(list, 6, |page, item| { page.open(item); page.title() })` runs six
-browsers at once (250 MB each) and returns the answers in order.
+browsers at once (250 MB each) and returns the answers in order. Split
+the work by site, one browser each, because several on one site get a 429.
 
 Calls: `open(url)`, `open(url, "lightpanda")`, `page.click`, `fill`, `press`, `wait`, `title`, `url`,
 `text`, `value`, `snapshot`, `js`, `download`, `screenshot`, `handoff`, `run([...])` for any other
