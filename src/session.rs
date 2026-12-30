@@ -414,12 +414,15 @@ impl Session {
 
     /// Keeps a command from reaching the page of a human in another session.
     fn guard(&self, words: &[&str]) -> Result<()> {
-        if commands(words).contains(&"connect") {
+        let commands = commands(words);
+        // The arguments of a batch are whole commands.
+        let is_connect = |word: &&str| word.split_whitespace().next() == Some("connect");
+        if commands.iter().any(is_connect) || commands.contains(&"batch") && words.iter().any(is_connect) {
             return Err("fox drives only the browsers it starts, so there is no connect".to_owned());
         }
         // A batch hides its commands, and the live page of every session is open to any browser.
         let reaches = closes_all(words)
-            || commands(words).iter().any(|word| matches!(*word, "batch" | "dashboard"))
+            || commands.iter().any(|word| matches!(*word, "batch" | "dashboard"))
             || words.iter().any(|word| word.contains(DASHBOARD_PORT));
         if reaches && any_locked(self.root())? {
             return Err("a human has control of a session".to_owned());
@@ -665,7 +668,10 @@ fn is_live(name: &str) -> io::Result<bool> {
 
 /// Where fox looks for its tools: first in the folder that `install.sh` fills, next to `bin`.
 pub fn tool_path() -> OsString {
-    let own = env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("lib/fox")));
+    let exe = env::current_exe().unwrap_or_default();
+    // Next to any other folder, such as an unpacked archive, `lib` may belong to somebody else.
+    let bin = exe.parent().filter(|folder| folder.ends_with("bin"));
+    let own = bin.and_then(Path::parent).map(|folder| folder.join("lib/fox"));
     let known = env::var_os("PATH").unwrap_or_default();
     let all: Vec<PathBuf> = own.into_iter().chain(env::split_paths(&known)).collect();
     env::join_paths(all).unwrap_or(known)

@@ -32,6 +32,8 @@ f read "$url/login" >/dev/null
 is "read leaves nothing running" "$(f status)" "no browser is open"
 f open "$url/login" >/dev/null 2>"$work/err"
 is "no noise about the start" "$(cat "$work/err")" ""
+refused "a browser of somebody else, in a batch" f batch --bail "connect 9222"
+grep -q 'there is no connect' "$work/out" || fail "connect was refused for another reason: $(cat "$work/out")"
 f fill "#user" tester >/dev/null
 f click "#signin" >/dev/null
 f wait "#month" >/dev/null
