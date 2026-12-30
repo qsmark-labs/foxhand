@@ -1,20 +1,29 @@
-.PHONY: build test integration install
+.PHONY: build test integration package install
+
+# The release uses x86_64-unknown-linux-musl, a binary that runs on every distribution.
+target ?= $(shell rustc -vV | sed -n 's/^host: //p')
 
 build:
-	cargo build --release --locked
+	cargo build --release --locked --target $(target)
 	mkdir -p dist
-	cp target/release/fox dist/fox
+	cp target/$(target)/release/fox dist/fox
 
+# Needs shellcheck and cargo-audit too.
 test:
 	cargo fmt --check
 	cargo clippy --locked -- -D warnings
+	cargo audit --deny warnings
+	shellcheck -x -P SCRIPTDIR install.sh package.sh integration/fox.sh integration/scripts.sh integration/agents.sh
 
-# Needs agent-browser 0.45.1, Chromium and Lightpanda 1.0.11 on PATH, and Go for the test site.
+# Needs Chrome or Chromium, the tools of tools.tsv on PATH, jq, and Go for the test site.
 integration: build
 	go build -o dist/fixture ./integration/fixture
 	bash integration/fox.sh dist/fox dist/fixture
 	bash integration/scripts.sh dist/fox dist/fixture
 	bash integration/agents.sh dist/fox dist/fixture
+
+package: build
+	bash package.sh
 
 install:
 	bash install.sh

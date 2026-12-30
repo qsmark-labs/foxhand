@@ -7,13 +7,11 @@ FOX is a small Rust command over the stock agent-browser binary, see
 2. Use `principles/glossary.md` for domain names, and the numbered principle a change touches.
 3. Read `output/status.md` for what is done and `output/selection.md` for what was measured.
 
-`systems/`, `methods/` and `tools/` describe a larger daemon that is not built. Read them as
-background, not as a task list, and build nothing from them unless the owner asks for it.
-
 Commands:
 - `make build` — build dist/fox
-- `make test` — format check and lint
+- `make test` — format check, lint, shellcheck and known vulnerabilities of the crates
 - `make integration` — real browser tests, no skips
+- `make package` — the archive of a release, dist/fox-linux-x64.tar.gz
 - `make install` — put `fox` and its agent skill into the home directory, only when the owner asks
 
 Definition of done: `make test` and `make integration` pass, a new behaviour has a check in
