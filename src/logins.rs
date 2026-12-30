@@ -1,34 +1,57 @@
-//! The logins all sessions share: one encrypted file, written only after a human gives a page back.
+//! The logins all sessions share: one encrypted file, written only when a human gives a page back
+//! or forgets a site.
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use chacha20poly1305::aead::{Aead, Generate, KeyInit};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
-use crate::Result;
 use crate::session::{at, hold};
+use crate::{Result, folder_of};
 
-/// The name of the key in `qsm-secrets`. Only the person stores it.
-const KEY: &str = "fox-logins";
 const NONCE: usize = 24;
 /// The lists of a state file, and what names one entry of each.
 const LISTS: [(&str, &[&str]); 2] = [("cookies", &["name", "domain", "path"]), ("origins", &["origin"])];
 
-/// Opens and seals the logins. The key stays in this process.
-pub fn cipher() -> Result<XChaCha20Poly1305> {
-    let output = Command::new("qsm-secrets")
-        .args(["pipe", KEY, "--", "cat"])
-        .output()
-        .map_err(|e| format!("qsm-secrets did not start: {e}"))?;
-    if !output.status.success() || output.stdout.is_empty() {
-        return Err(format!("there is no key for the logins. Run in a terminal: qsm-secrets set {KEY}"));
+/// Not next to the logins, so that a copy of the data folder alone opens nothing.
+fn key_file() -> Result<PathBuf> {
+    Ok(folder_of("XDG_CONFIG_HOME", ".config")?.join("fox/key"))
+}
+
+fn cipher() -> Result<XChaCha20Poly1305> {
+    let file = key_file()?;
+    let key = fs::read(&file).map_err(at(&file))?;
+    XChaCha20Poly1305::new_from_slice(&key).map_err(|_| format!("{} is not a key of fox", file.display()))
+}
+
+/// Makes the key, unless it is there. Only the caller that holds the lock of the logins may do it.
+fn make_key() -> Result<()> {
+    let file = key_file()?;
+    if file.exists() {
+        return Ok(());
     }
-    Ok(XChaCha20Poly1305::new(&Sha256::digest(&output.stdout)))
+    let folder = file.parent().unwrap_or(&file);
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(at(folder))?;
+    write(&file, &Key::generate())
+}
+
+/// Writes the whole file or nothing, readable for this user only.
+fn write(file: &Path, bytes: &[u8]) -> Result<()> {
+    let new = file.with_extension("new");
+    fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&new)
+        .and_then(|mut target| target.write_all(bytes).and_then(|()| target.sync_all()))
+        .and_then(|()| fs::rename(&new, file))
+        .map_err(at(&new))
 }
 
 /// The state every new browser starts with. None when no login was kept yet.
@@ -38,48 +61,117 @@ pub fn load(root: &Path) -> Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         sealed => sealed.map_err(at(&file))?,
     };
-    let broken = || format!("{} does not open with the key '{KEY}' from qsm-secrets", file.display());
-    let (nonce, text) = sealed.split_at_checked(NONCE).ok_or_else(broken)?;
-    let nonce = XNonce::try_from(nonce).map_err(|_| broken())?;
-    cipher()?.decrypt(&nonce, text).map(Some).map_err(|_| broken())
+    let opened = cipher().and_then(|cipher| {
+        let (nonce, text) = sealed.split_at_checked(NONCE).ok_or("it is cut off")?;
+        let nonce = XNonce::try_from(nonce).map_err(|e| e.to_string())?;
+        cipher.decrypt(&nonce, text).map_err(|_| "it is damaged or has another key".to_owned())
+    });
+    opened.map(Some).map_err(|e| {
+        format!("the kept logins do not open: {e}. To start without them, delete {}", file.display())
+    })
 }
 
-/// Adds what `now` has new against `start`, the state the browser began with. Logins that other
-/// sessions kept in the meantime stay, except for the site of `url`, where the human was last.
-pub fn add(root: &Path, start: Option<&[u8]>, now: &[u8], url: &str) -> Result<()> {
+fn save(root: &Path, logins: &Value) -> Result<()> {
+    make_key()?;
+    let nonce = XNonce::generate();
+    let text = cipher()?.encrypt(&nonce, logins.to_string().as_bytes()).map_err(|e| e.to_string())?;
+    write(&path(root), &[&nonce[..], &text].concat())
+}
+
+/// Adds what `now` has new against `start`, the state the browser began with, and takes away what
+/// is gone at the site of `url`, where the human was last. Logins that other sessions kept in the
+/// meantime stay, except for that site. Returns the sites that changed.
+pub fn add(root: &Path, start: Option<&[u8]>, now: &[u8], url: &str) -> Result<Vec<String>> {
     let _held = hold(root, "logins.lock")?;
     let start = start.map_or(Ok(json!({})), parse)?;
     let now = parse(now)?;
     let mut kept = load(root)?.map_or(Ok(json!({})), |text| parse(&text))?;
+    let mut changed = BTreeSet::new();
     for (list, names) in LISTS {
-        let old = entries(&start, list);
+        let (old, new) = (entries(&start, list), entries(&now, list));
         let mut all = entries(&kept, list).to_vec();
-        for entry in entries(&now, list).iter().filter(|entry| !old.contains(entry)) {
-            let is_same = |other: &Value| names.iter().all(|name| other[name] == entry[name]);
-            let newer = all.iter().any(|other| is_same(other) && !old.contains(other));
-            if !newer || belongs(entry, url) {
-                all.retain(|other| !is_same(other));
+        let is_same = |one: &Value, other: &Value| names.iter().all(|name| one[name] == other[name]);
+        for entry in new.iter().filter(|entry| !old.contains(entry)) {
+            let newer = all.iter().any(|other| is_same(entry, other) && !old.contains(other));
+            if !newer || belongs(entry, host(url)) {
+                all.retain(|other| !is_same(entry, other));
                 all.push(entry.clone());
+                changed.insert(site(entry).to_owned());
             }
         }
+        // The human signed out. An entry another session kept since then is not in `old`.
+        all.retain(|entry| {
+            let is_gone = old.contains(entry)
+                && belongs(entry, host(url))
+                && !new.iter().any(|other| is_same(entry, other));
+            if is_gone {
+                changed.insert(site(entry).to_owned());
+            }
+            !is_gone
+        });
         kept[list] = all.into();
     }
-    let nonce = XNonce::generate();
-    let text = cipher()?.encrypt(&nonce, kept.to_string().as_bytes()).map_err(|e| e.to_string())?;
-    let new = root.join("logins.new");
-    fs::write(&new, [&nonce[..], &text].concat()).map_err(at(&new))?;
-    fs::rename(&new, path(root)).map_err(at(&new))
+    save(root, &kept)?;
+    Ok(changed.into_iter().collect())
 }
 
-/// Whether a cookie or a storage entry is one of the site at `url`.
-fn belongs(entry: &Value, url: &str) -> bool {
+/// Removes everything that is kept for `name`, for its parent sites and for the sites below it.
+pub fn forget(root: &Path, name: &str) -> Result<Vec<String>> {
+    if !path(root).exists() {
+        return Err("no login is kept".to_owned());
+    }
+    let _held = hold(root, "logins.lock")?;
+    let mut kept = load(root)?.map_or(Ok(json!({})), |text| parse(&text))?;
+    let name = if name.contains("://") { host(name) } else { name.trim_matches('.') };
+    let mut gone = BTreeSet::new();
+    for (list, _) in LISTS {
+        let (removed, stay): (Vec<_>, Vec<_>) = entries(&kept, list)
+            .iter()
+            .cloned()
+            .partition(|entry| belongs(entry, name) || is_below(site(entry), name));
+        gone.extend(removed.iter().map(|entry| site(entry).to_owned()));
+        kept[list] = stay.into();
+    }
+    if gone.is_empty() {
+        return Err(format!("no login is kept for '{name}'"));
+    }
+    save(root, &kept)?;
+    Ok(gone.into_iter().collect())
+}
+
+/// The sites something is kept for.
+pub fn sites(root: &Path) -> Result<Vec<String>> {
+    let kept = load(root)?.map_or(Ok(json!({})), |text| parse(&text))?;
+    let all: BTreeSet<_> =
+        LISTS.iter().flat_map(|(list, _)| entries(&kept, list)).map(|e| site(e).to_owned()).collect();
+    Ok(all.into_iter().collect())
+}
+
+/// The site of a cookie or of a storage entry.
+fn site(entry: &Value) -> &str {
+    match entry["domain"].as_str() {
+        Some(domain) => domain.trim_start_matches('.'),
+        None => host(entry["origin"].as_str().unwrap_or("")),
+    }
+}
+
+/// The name in a URL, without the user and the port.
+fn host(url: &str) -> &str {
     let host = url.split('/').nth(2).unwrap_or("").rsplit('@').next().unwrap_or("");
-    let host = host.split(':').next().unwrap_or("");
-    let domain = entry["domain"].as_str().map(|domain| domain.trim_start_matches('.'));
-    let site =
-        domain.is_some_and(|d| host.strip_suffix(d).is_some_and(|sub| sub.is_empty() || sub.ends_with('.')));
-    let origin = entry["origin"].as_str().and_then(|origin| url.strip_prefix(origin));
-    site || origin.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    match host.split_once(']') {
+        Some((address, _)) => address.trim_start_matches('['),
+        None => host.split(':').next().unwrap_or(""),
+    }
+}
+
+/// Whether a browser at `host` uses the entry: a cookie also counts for the names below its domain.
+fn belongs(entry: &Value, host: &str) -> bool {
+    let site = site(entry);
+    site == host || entry["domain"].is_string() && is_below(host, site)
+}
+
+fn is_below(name: &str, parent: &str) -> bool {
+    !parent.is_empty() && name.strip_suffix(parent).is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
 }
 
 fn path(root: &Path) -> PathBuf {

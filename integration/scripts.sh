@@ -93,7 +93,7 @@ until_in "^--app-name.*wait" "$work/notes"
 kill "$run"
 if wait "$run"; then fail "a handoff stopped by a signal reported success"; fi
 if browser_of loop || curl -sf http://localhost:4848 >/dev/null; then fail "a stopped handoff left something running"; fi
-fox --session loop get url >/dev/null 2>&1 || fail "a stopped handoff left the session locked"
+fox --session loop open about:blank >/dev/null 2>&1 || fail "a stopped handoff left the session locked"
 fox --session loop close >/dev/null 2>&1
 echo "ok   a stopped handoff cleans up"
 fox --session loop open "$url/login" >/dev/null 2>&1
@@ -103,17 +103,30 @@ until_in "from a shell" "$work/notes"
 kill "$run"
 wait "$run" || true
 if browser_of loop; then fail "a stopped shell handoff left its browser running"; fi
-fox --session loop get url >/dev/null 2>&1 || fail "a stopped shell handoff left the session locked"
+fox --session loop open about:blank >/dev/null 2>&1 || fail "a stopped shell handoff left the session locked"
 fox --session loop close >/dev/null 2>&1
 echo "ok   a stopped shell handoff cleans up"
 (fox run "$work/loop.rhai" "$url/login" 2>/dev/null || true) | head -1 >/dev/null
 if browser_of loop; then fail "a closed output left the browser running"; fi
 echo "ok   a closed output ends the script and its browser"
 
+start_loop
+kill -9 "$run"
+wait "$run" 2>/dev/null || true
+browser_of loop || fail "the browser of a killed script is gone before the check"
+fox --session next open about:blank >/dev/null 2>"$work/err"
+fox --session next close >/dev/null
+if browser_of loop; then fail "the browser of a killed script runs on"; fi
+is "the browser of a killed script is closed by name" "$(grep -c "session 'loop', left by a killed script" "$work/err")" 1
+
 printf 'file\turl\tbefore\tbutton\n' >"$work/list.tsv"
 for kind in attachment covered tab member-1 member-2 broken; do
   printf '%s.pdf\t%s/paper/%s\t#accept\t#pdf\n' "$kind" "$url" "$kind"
 done >>"$work/list.tsv"
+printf 'direct.pdf\t%s/public-inline\t\t\n' "$url" >>"$work/list.tsv"
+if "$script" "$work/list.tsv" "$work/alone" 0 >"$work/log" 2>&1; then fail "missing papers were not reported"; fi
+is "a run without a person asks nobody" "$(cd "$work/alone" && echo *.pdf) $(grep -c "did not give" "$work/notes" || true)" \
+  "attachment.pdf covered.pdf direct.pdf tab.pdf 0"
 
 printf 'file\turl\tbefore\tbutton\n../escape.pdf\t%s/paper/attachment\t\t#pdf\n' "$url" >"$work/bad.tsv"
 printf 'file\turl\tbefore\tbutton\na.pdf\tx\t\ty\na.pdf\tx\t\ty\n' >"$work/twice.tsv"
@@ -129,15 +142,15 @@ echo "ok   a name outside the directory is refused"
 "$script" "$work/list.tsv" "$work/out" >"$work/log" 2>&1 &
 run=$!
 until_in "did not give" "$work/notes"
-is "public papers came without a human" "$(cd "$work/out" && echo *.pdf)" "attachment.pdf covered.pdf tab.pdf"
+is "public papers came without a human" "$(cd "$work/out" && echo *.pdf)" "attachment.pdf covered.pdf direct.pdf tab.pdf"
 if fox --session papers get text body 2>/dev/null; then fail "the agent can read during the handoff"; fi
 if fox --session papers return 2>/dev/null; then fail "the agent can end the handoff"; fi
 
 # The human: a click sent from the live page, over the same socket the live page uses.
 curl -sSf --retry 20 --retry-connrefused --retry-delay 1 http://localhost:4848 >/dev/null
-human() { AGENT_BROWSER_SESSION=human agent-browser "$@"; }
-human open http://localhost:4848 >/dev/null 2>&1
-human eval "(async () => {
+viewer() { AGENT_BROWSER_SESSION=human agent-browser "$@"; }
+viewer open http://localhost:4848 >/dev/null 2>&1
+viewer eval "(async () => {
   const {port} = (await (await fetch('/api/sessions')).json()).find((s) => s.session === 'papers');
   const socket = new WebSocket('/api/session/' + port + '/stream');
   await new Promise((done, bad) => { socket.onopen = done; socket.onerror = () => bad(new Error('socket')); });
@@ -154,5 +167,5 @@ for file in attachment covered tab member-1 member-2; do
 done
 is "one handoff for the site" "$(grep -c "did not give" "$work/notes")" 1
 grep -q '^fox: .*missing: .*broken.pdf' "$work/log" || fail "the broken paper is not named: $(cat "$work/log")"
-is "summary" "$(grep " papers are in " "$work/log")" "5 of 6 papers are in $work/out"
+is "summary" "$(grep " papers are in " "$work/log")" "6 of 7 papers are in $work/out"
 run=

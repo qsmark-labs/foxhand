@@ -8,11 +8,12 @@ mod session;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
-use session::{Session, say, stop_on_signal};
+use session::{Session, clean, only_human, say, stop_on_signal};
 
 /// Flags that would replace what fox sets, the lock included.
-const OWNED: [&str; 11] = [
+const OWNED: [&str; 13] = [
     "--action-policy",
     "--auto-connect",
     "--cdp",
@@ -20,21 +21,35 @@ const OWNED: [&str; 11] = [
     "--idle-timeout",
     "--namespace",
     "--profile",
+    "--provider",
     "--restore",
     "--restore-save",
     "--session-name",
     "--state",
+    "-p",
 ];
 const USAGE: &str = "\
 fox [--session <name>] [--engine chrome|lightpanda] [--input-mode human|smooth|instant] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
 fox [--session <name>] return    give the page back to the agent, only from a terminal
-fox [--session <name>] handoff <message>    notify a human, take, and wait for the return
+fox [--session <name>] handoff <message> [minutes]    notify a human, take, and wait for the return
+fox [--session <name>] download-url <url> <file>    save the file at an address, with the login of the browser
 fox [--session <name>] run <script.rhai> [argument]...    run a script and close its browser
 fox status    show every open browser and what waits for a human
-fox doctor    check that everything fox needs is here and works";
+fox forget <site>    remove the kept login of a site, only from a terminal
+fox doctor    check that everything fox needs is here and works
+fox --version
+Commands of the browser: ~/.local/lib/fox/agent-browser --help, and for one of them: fox open --help";
 
 type Result<T> = std::result::Result<T, String>;
+
+/// A folder of the user: where the variable points, or `usual` in the home directory.
+fn folder_of(variable: &str, usual: &str) -> Result<PathBuf> {
+    if let Some(folder) = env::var_os(variable).filter(|value| !value.is_empty()) {
+        return Ok(folder.into());
+    }
+    Ok(PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?).join(usual))
+}
 
 /// The command line without the flags fox handles.
 #[derive(Default)]
@@ -85,12 +100,24 @@ fn run() -> Result<()> {
     if args.is_empty() {
         return Err(USAGE.to_owned());
     }
-    let root = match env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        Some(data) => PathBuf::from(data),
-        None => PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?).join(".local/share"),
-    }
-    .join("fox");
+    let root = folder_of("XDG_DATA_HOME", ".local/share")?.join("fox");
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words[..] {
+        ["--help" | "-h" | "help"]
+        | [
+            "take" | "return" | "handoff" | "run" | "status" | "doctor" | "forget" | "download-url",
+            "--help" | "-h",
+            ..,
+        ] => {
+            say(USAGE);
+            return Ok(());
+        }
+        ["--version" | "-V"] => {
+            say(&format!("fox {}", env!("CARGO_PKG_VERSION")));
+            return Ok(());
+        }
+        _ => {}
+    }
     let name = match (session, &words[..]) {
         (Some(name), _) => name,
         (None, ["run", file, ..]) => name_of(file),
@@ -99,6 +126,12 @@ fn run() -> Result<()> {
     match words[..] {
         ["status"] => return report::status(&root),
         ["doctor"] => return report::doctor(&root),
+        ["forget", site] => {
+            only_human()?;
+            say(&format!("Forgotten: {}", logins::forget(&root, site)?.join(", ")));
+            say("A browser that is open now keeps its login until it closes.");
+            return Ok(());
+        }
         _ => {}
     }
     if let ["run", file, params @ ..] = &words[..] {
@@ -112,10 +145,20 @@ fn run() -> Result<()> {
         ["return"] => session.give_back(),
         ["handoff", message] => {
             stop_on_signal()?;
-            session.handoff(message)
+            session.handoff(message, None)
         }
-        ["take" | "return" | "handoff", ..] => Err(USAGE.to_owned()),
-        ["run"] => Err(USAGE.to_owned()),
+        ["handoff", message, limit] => {
+            let limit = limit.parse().map_err(|_| format!("'{limit}' is not a number of minutes"))?;
+            stop_on_signal()?;
+            session.handoff(message, Some(minutes(limit)?))
+        }
+        ["download", button, file] if !button.starts_with('-') => {
+            script::download(&session, button, Path::new(file))
+        }
+        ["download-url", url, file] => script::download_url(&session, url, Path::new(file)),
+        ["take" | "return" | "handoff" | "run" | "status" | "doctor" | "forget" | "download-url", ..] => {
+            Err(USAGE.to_owned())
+        }
         _ => {
             session.refuse_locked()?;
             if !session.type_by_hand(&words)? {
@@ -125,6 +168,12 @@ fn run() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// How long a handoff waits.
+fn minutes(limit: i64) -> Result<Duration> {
+    let limit = u64::try_from(limit).ok().filter(|limit| *limit > 0).and_then(|limit| limit.checked_mul(60));
+    limit.map(Duration::from_secs).ok_or("a handoff waits at least 1 minute".to_owned())
 }
 
 /// Two agents must not share a page, so an agent gets a session named after itself.
@@ -147,7 +196,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("fox: {e}");
+            eprintln!("fox: {}", clean(&e));
             ExitCode::FAILURE
         }
     }

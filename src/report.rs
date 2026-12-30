@@ -1,6 +1,7 @@
 //! `fox status` and `fox doctor`.
 
 use std::collections::HashMap;
+use std::env;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -10,7 +11,7 @@ use std::time::Instant;
 use crate::Result;
 use crate::logins;
 use crate::session::{
-    DASHBOARD, Session, address, engine_of, has_script, locked, message, running, say, sessions,
+    DASHBOARD, Session, address, engine_of, has_script, locked, message, running, say, sessions, tool_path,
 };
 
 /// The versions fox was tested with. `install.sh` reads the same file.
@@ -52,7 +53,10 @@ fn line(dir: &Path, processes: &HashMap<u32, Vec<u32>>) -> Option<String> {
     let (memory, page) = match daemon {
         Some(pid) => (
             format!("{} MB", memory(pid, processes) / 1024),
-            address(dir).ok().flatten().unwrap_or("busy".to_owned()),
+            address(dir)
+                .ok()
+                .flatten()
+                .map_or("busy".to_owned(), |url| if human { short(&url) } else { url }),
         ),
         None => ("-".to_owned(), "no browser".to_owned()),
     };
@@ -65,6 +69,11 @@ fn line(dir: &Path, processes: &HashMap<u32, Vec<u32>>) -> Option<String> {
         );
     }
     Some(line)
+}
+
+/// Only the site: during a login the rest of the address may hold a code.
+fn short(url: &str) -> String {
+    url.split('/').take(3).collect::<Vec<_>>().join("/")
 }
 
 /// The children of every process.
@@ -108,19 +117,21 @@ pub fn doctor(root: &Path) -> Result<()> {
     for engine in ["chrome", "lightpanda"] {
         check(&format!("{engine} opens a page"), opens(root, engine));
     }
-    check("logins are kept, encrypted", logins::cipher().map(|_| "the key is in qsm-secrets".to_owned()));
-    let notifier = Command::new("notify-send").arg("--version").output();
     check(
-        "notifications for a handoff",
-        notifier
-            .map(|_| "notify-send".to_owned())
-            .map_err(|e| format!("notify-send: {e}. Install libnotify")),
+        "kept logins",
+        logins::sites(root)
+            .map(|sites| if sites.is_empty() { "none yet".to_owned() } else { sites.join(", ") }),
     );
+    // A server has no desktop, and fox works there.
+    if env::var_os("FOX_NOTIFY").is_none() && Command::new("notify-send").arg("--version").output().is_err() {
+        say("note  nobody is notified of a handoff: install libnotify, or set FOX_NOTIFY to a command");
+    }
     if failed == 0 { Ok(()) } else { Err(format!("{failed} checks failed")) }
 }
 
 fn has_version(name: &str, version: &str, flag: &str) -> Result<String> {
-    let output = Command::new(name).arg(flag).output().map_err(|e| format!("{e}. Run install.sh"))?;
+    let output = Command::new(name).arg(flag).env("PATH", tool_path()).output();
+    let output = output.map_err(|e| format!("{e}. Run install.sh"))?;
     let found = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if found.split_whitespace().any(|word| word == version) {
         return Ok(version.to_owned());

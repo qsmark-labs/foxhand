@@ -2,9 +2,11 @@
 
 use std::ffi::OsString;
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
+use std::net::TcpStream;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +28,51 @@ const SAVING: &str = r#"{"default":"deny","allow":["state_save","url"]}"#;
 const PREFERENCES: &str = r#"{"plugins":{"always_open_pdf_externally":true}}"#;
 pub const DASHBOARD: &str = "http://localhost:4848";
 const DASHBOARD_PORT: &str = ":4848";
+/// Commands that work on the open page. Without one agent-browser would start an empty browser.
+const NEEDS_PAGE: [&str; 39] = [
+    "back",
+    "check",
+    "clipboard",
+    "click",
+    "console",
+    "dblclick",
+    "dialog",
+    "download",
+    "drag",
+    "errors",
+    "eval",
+    "fill",
+    "find",
+    "focus",
+    "forward",
+    "frame",
+    "get",
+    "highlight",
+    "hover",
+    "is",
+    "keyboard",
+    "keydown",
+    "keyup",
+    "mouse",
+    "pdf",
+    "press",
+    "pushstate",
+    "reload",
+    "screenshot",
+    "scroll",
+    "scrollintoview",
+    "select",
+    "snapshot",
+    "storage",
+    "tap",
+    "type",
+    "uncheck",
+    "upload",
+    "wait",
+];
+/// What agent-browser says about an address that is a file.
+const IS_FILE: &str = "ERR_ABORTED";
+const IS_FILE_HINT: &str = "The address may be a file. Save it with: fox download-url <url> <file>";
 /// The first one is the default.
 const ENGINES: [&str; 2] = ["chrome", "lightpanda"];
 /// The first one is the default.
@@ -48,6 +95,10 @@ const MESSAGE: &str = "message";
 const PATIENCE: Duration = Duration::from_secs(2);
 /// A browser that was told to close is gone within this time.
 const CLOSE_TIME: Duration = Duration::from_secs(15);
+/// The live page shows a session within this time.
+const LIVE_TIME: Duration = Duration::from_secs(10);
+/// A notification is sent within this time.
+const NOTIFY_TIME: Duration = Duration::from_secs(30);
 /// Set by Ctrl-C while a script runs, and when nobody reads its output any more. The script then ends and cleans up.
 pub static STOPPED: AtomicBool = AtomicBool::new(false);
 
@@ -170,12 +221,20 @@ impl Session {
         let mut command = Command::new("agent-browser");
         command
             .args(["--input-mode", &self.input])
+            .env("PATH", tool_path())
             .env("AGENT_BROWSER_SESSION", &self.name)
             .env("AGENT_BROWSER_SOCKET_DIR", socket_dir(&self.dir))
             .env("AGENT_BROWSER_ENGINE", &self.engine)
             .env("AGENT_BROWSER_ACTION_POLICY", self.policy())
             .env("AGENT_BROWSER_IDLE_TIMEOUT_MS", "0")
+            // Files that `download` did not ask for go away with the browser.
+            .env("AGENT_BROWSER_DOWNLOAD_PATH", self.dir.join("downloads"))
+            .env("LIGHTPANDA_DISABLE_TELEMETRY", "true")
             .env_remove("AGENT_BROWSER_NAMESPACE")
+            // These would drive a browser that fox did not start.
+            .env_remove("AGENT_BROWSER_CDP")
+            .env_remove("AGENT_BROWSER_AUTO_CONNECT")
+            .env_remove("AGENT_BROWSER_PROVIDER")
             // The browser starts with `start_file` and never writes it.
             .env("AGENT_BROWSER_RESTORE", &self.name)
             .env("AGENT_BROWSER_RESTORE_SAVE", "never")
@@ -198,6 +257,15 @@ impl Session {
             None
         };
         let old = running(&self.dir);
+        if old.is_none() && !asks_help(words) && commands(words).iter().any(|word| NEEDS_PAGE.contains(word))
+        {
+            drop(starting);
+            settle(&self.dir)?;
+            return Err(format!(
+                "session '{}' has no open page: it was never opened, or its browser ended. Start with: open <url>",
+                self.name
+            ));
+        }
         let filled = if old.is_none() && !closes(words) { self.fill_folder() } else { Ok(()) };
         let done = filled.and_then(|()| work(self.browser()));
         let ended = match old {
@@ -221,6 +289,10 @@ impl Session {
     fn call(&self, mut browser: Command, args: &[&str], input: &str) -> Result<String> {
         // These change how the answer looks, and fox reads it.
         browser.env_remove("AGENT_BROWSER_JSON").env_remove("AGENT_BROWSER_CONTENT_BOUNDARIES");
+        // A project's agent-browser.json may ask for JSON too.
+        if !args.contains(&"--json") {
+            browser.args(["--json", "false"]);
+        }
         browser.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = browser.spawn().map_err(not_started)?;
         // A command that does not read its input closes it, so a failed write says nothing.
@@ -231,7 +303,12 @@ impl Session {
             return Ok(text);
         }
         let error = String::from_utf8_lossy(&output.stderr);
-        Err(format!("agent-browser {} failed: {} {text}", args[0], error.trim()))
+        let error: Vec<&str> = error.lines().filter(|line| !is_noise(line)).collect();
+        let mut error = format!("agent-browser {} failed: {} {text}", args[0], error.join("\n").trim());
+        if error.contains(IS_FILE) {
+            error = format!("{error}\n{IS_FILE_HINT}");
+        }
+        Err(error)
     }
 
     /// Types a short `fill` or `type` letter by letter with uneven pauses, and says whether it did.
@@ -290,6 +367,10 @@ impl Session {
         self.run(&["close"]).map(drop)
     }
 
+    pub fn is_open(&self) -> bool {
+        running(&self.dir).is_some()
+    }
+
     /// The folder that holds all sessions.
     fn root(&self) -> &Path {
         self.dir.parent().unwrap_or(&self.dir)
@@ -307,8 +388,8 @@ impl Session {
         settle(&self.dir)
     }
 
-    /// Adds the login a human made to the ones all sessions share.
-    fn keep_login(&self) -> Result<()> {
+    /// Adds the login a human made to the ones all sessions share. Returns the sites that changed.
+    fn keep_login(&self) -> Result<Vec<String>> {
         let (before, now) = (self.dir.join(BEFORE), self.dir.join("now.json"));
         let url = self.call(self.browser(), &["get", "url"], "")?;
         self.call(self.browser(), &["state", "save", &now.to_string_lossy()], "")?;
@@ -317,8 +398,14 @@ impl Session {
             start => Some(start.map_err(at(&before))?),
         };
         let state = fs::read(&now).map_err(at(&now))?;
-        remove(&now)?;
-        logins::add(self.root(), start.as_deref(), &state, &url)
+        let sites = logins::add(self.root(), start.as_deref(), &state, &url);
+        // The next return compares with what is kept now, so a later sign-out in this browser counts.
+        if sites.is_ok() {
+            fs::rename(&now, &before).map_err(at(&now))?
+        } else {
+            remove(&now)?
+        }
+        sites
     }
 
     fn is_picker(&self, selector: &str) -> Result<bool> {
@@ -327,6 +414,9 @@ impl Session {
 
     /// Keeps a command from reaching the page of a human in another session.
     fn guard(&self, words: &[&str]) -> Result<()> {
+        if commands(words).contains(&"connect") {
+            return Err("fox drives only the browsers it starts, so there is no connect".to_owned());
+        }
         // A batch hides its commands, and the live page of every session is open to any browser.
         let reaches = closes_all(words)
             || commands(words).iter().any(|word| matches!(*word, "batch" | "dashboard"))
@@ -342,13 +432,18 @@ impl Session {
         self.guard(words)?;
         let others = if closes_all(words) { sessions(self.root())? } else { Vec::new() };
         let ends: Vec<u32> = others.iter().filter_map(|dir| running(dir)).collect();
+        // `read` fetches a page without a browser, but it starts the daemon.
+        let is_read = commands(words).contains(&"read") && !self.is_open();
         let status = self.with_browser(words, |mut browser| {
-            let status = browser.args(words).status().map_err(not_started)?;
+            let status = show(browser.args(words))?;
             if closes(words) && !status.success() {
                 return Err("the browser was not closed".to_owned());
             }
             Ok(status)
         })?;
+        if is_read && self.is_open() {
+            self.close()?;
+        }
         ends.into_iter().try_for_each(wait_for_end)?;
         others.iter().try_for_each(|dir| settle(dir))?;
         if !status.success() {
@@ -374,14 +469,20 @@ impl Session {
                 let _held = hold(self.root(), "live.lock")?;
                 self.call(self.browser(), &["dashboard", "start"], "")
             })
+            // Another program on the port must not get what the human types.
+            .and_then(|_| {
+                let what =
+                    format!("the live page is not on {DASHBOARD}, another program uses it: showing it");
+                wait_until(LIVE_TIME, || is_live(&self.name).unwrap_or(false), &what)
+            })
             .map_err(|e| format!("session '{}' is locked, but {e}", self.name))?;
         say(&format!("You have control of session '{}': {DASHBOARD}", self.name));
         say(&format!("Give it back in a terminal with: fox --session {} return", self.name));
         Ok(())
     }
 
-    /// For scripts: blocks until a human runs `fox return`, however long that takes.
-    pub fn handoff(&self, message: &str) -> Result<()> {
+    /// For scripts: blocks until a human runs `fox return`. Without a limit that may take forever.
+    pub fn handoff(&self, message: &str, limit: Option<Duration>) -> Result<()> {
         self.refuse_locked()?;
         if let Err(error) = self.take() {
             if self.is_locked()? {
@@ -392,19 +493,21 @@ impl Session {
         let file = self.dir.join(MESSAGE);
         fs::write(&file, message).map_err(at(&file))?;
         say(message);
-        let note = Command::new("notify-send")
-            .args(["--app-name=fox", "--urgency=critical", "--", message])
-            .arg(format!("{DASHBOARD}\nThen run in a terminal: fox --session {} return", self.name))
-            .status();
-        if !note.as_ref().is_ok_and(|status| status.success()) {
-            eprintln!("fox: no desktop notification was shown: {note:?}");
+        let task = format!("{DASHBOARD}\nThen run in a terminal: fox --session {} return", self.name);
+        if let Err(error) = notify(message, &task) {
+            eprintln!("fox: nobody was notified: {error}");
         }
+        let start = Instant::now();
         while self.is_locked()? {
-            if STOPPED.load(Ordering::Relaxed) {
+            // The human gave the page back in time, and `return` still saves the login.
+            let is_saving = fs::read_to_string(self.policy()).is_ok_and(|text| text == SAVING);
+            let grace = if is_saving { NOTIFY_TIME } else { Duration::ZERO };
+            let is_late = limit.is_some_and(|limit| start.elapsed() > limit + grace);
+            if is_late || STOPPED.load(Ordering::Relaxed) {
                 self.set_policy(CLOSING)?;
                 self.close()?;
                 self.unlock()?;
-                return Err("stopped".to_owned());
+                return Err(if is_late { "nobody gave the page back in time" } else { "stopped" }.to_owned());
             }
             thread::sleep(Duration::from_millis(500));
         }
@@ -437,10 +540,7 @@ impl Session {
     }
 
     pub fn give_back(&self) -> Result<()> {
-        // An agent runs commands without a terminal, so it does not end the takeover by itself.
-        if !io::stdin().is_terminal() {
-            return Err("only a human gives the page back: run this in a terminal".to_owned());
-        }
+        only_human()?;
         if !self.is_locked()? {
             return Err(format!("nobody took session '{}'", self.name));
         }
@@ -452,7 +552,11 @@ impl Session {
         };
         self.unlock()?;
         say(&format!("The agent has control of session '{}'.", self.name));
-        kept.map_err(|e| format!("the login is not kept for later: {e}"))
+        let sites = kept.map_err(|e| format!("the login is not kept for later: {e}"))?;
+        if !sites.is_empty() {
+            say(&format!("Kept for all sessions: {}", sites.join(", ")));
+        }
+        Ok(())
     }
 }
 
@@ -461,9 +565,115 @@ pub fn stop_on_signal() -> Result<()> {
     ctrlc::set_handler(|| STOPPED.store(true, Ordering::Relaxed)).map_err(|e| e.to_string())
 }
 
+/// An agent runs commands without a terminal, so it does not do by mistake what only a human decides.
+pub fn only_human() -> Result<()> {
+    if io::stdin().is_terminal() {
+        return Ok(());
+    }
+    Err("only a human does this: run it in a terminal".to_owned())
+}
+
+/// Text of a page without the characters that control a terminal.
+pub fn clean(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
+/// The daemon reports on every start where its state comes from. That is the work of fox.
+fn is_noise(line: &str) -> bool {
+    line.starts_with("[agent-browser] ") && (line.contains("restore: ") || line.contains("save: "))
+}
+
+/// Runs agent-browser and shows what it prints, without control characters.
+fn show(browser: &mut Command) -> Result<process::ExitStatus> {
+    let mut child = browser.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(not_started)?;
+    let (output, errors) = (child.stdout.take(), child.stderr.take());
+    let is_file = thread::scope(|scope| {
+        let errors = scope.spawn(|| relay(errors, io::stderr()));
+        relay(output, io::stdout());
+        errors.join().unwrap_or(false)
+    });
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if is_file && !status.success() {
+        eprintln!("fox: {IS_FILE_HINT}");
+    }
+    Ok(status)
+}
+
+/// Copies line by line and tells whether agent-browser found a file where it wanted a page.
+fn relay(from: Option<impl Read>, mut to: impl Write) -> bool {
+    let (mut is_file, mut line) = (false, Vec::new());
+    let Some(mut from) = from.map(BufReader::new) else { return false };
+    while from.read_until(b'\n', &mut line).is_ok_and(|size| size > 0) {
+        let text = String::from_utf8_lossy(&line);
+        is_file |= text.contains(IS_FILE);
+        if !is_noise(&text) && to.write_all(clean(&text).as_bytes()).and_then(|()| to.flush()).is_err() {
+            break;
+        }
+        line.clear();
+    }
+    is_file
+}
+
+/// Tells a human that a page waits. `FOX_NOTIFY` is a shell command that gets the message and what
+/// to do as `$1` and `$2`, for people who are not at this desktop.
+fn notify(message: &str, task: &str) -> Result<()> {
+    let own = env::var("FOX_NOTIFY").ok().filter(|command| !command.is_empty());
+    let (name, mut command) = match &own {
+        Some(own) => {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", own, "fox"]);
+            ("FOX_NOTIFY", shell)
+        }
+        None => {
+            let mut desktop = Command::new("notify-send");
+            desktop.args(["--app-name=fox", "--urgency=critical", "--"]);
+            ("notify-send", desktop)
+        }
+    };
+    let mut child = command
+        .args([message, task])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("{name}: {e}"))?;
+    if wait_until(NOTIFY_TIME, || !matches!(child.try_wait(), Ok(None)), name).is_err() {
+        // The shell and what it started.
+        let _ = Command::new("kill").args(["-9", "--", &format!("-{}", child.id())]).status();
+    }
+    match child.wait() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("{name} ended with {status}")),
+        Err(e) => Err(format!("{name}: {e}")),
+    }
+}
+
+/// Whether the live page shows this session.
+fn is_live(name: &str) -> io::Result<bool> {
+    let mut stream = TcpStream::connect(DASHBOARD.trim_start_matches("http://"))?;
+    stream.set_read_timeout(Some(PATIENCE))?;
+    write!(
+        stream,
+        "GET /api/sessions HTTP/1.1\r\nHost: localhost:4848\r\nOrigin: {DASHBOARD}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    let list = answer.split_once("\r\n\r\n").map_or("", |(_, body)| body);
+    let list: Value = serde_json::from_str(list).unwrap_or_default();
+    Ok(list.as_array().is_some_and(|list| list.iter().any(|entry| entry["session"] == name)))
+}
+
+/// Where fox looks for its tools: first in the folder that `install.sh` fills, next to `bin`.
+pub fn tool_path() -> OsString {
+    let own = env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("lib/fox")));
+    let known = env::var_os("PATH").unwrap_or_default();
+    let all: Vec<PathBuf> = own.into_iter().chain(env::split_paths(&known)).collect();
+    env::join_paths(all).unwrap_or(known)
+}
+
 /// Prints a line. A reader that went away must not end a takeover or a cleanup half way.
 pub fn say(text: &str) {
-    if writeln!(io::stdout(), "{text}").is_err() {
+    if writeln!(io::stdout(), "{}", clean(text)).is_err() {
         STOPPED.store(true, Ordering::Relaxed);
     }
 }
@@ -493,8 +703,11 @@ fn commands<'a>(words: &[&'a str]) -> Vec<&'a str> {
 }
 
 fn closes(words: &[&str]) -> bool {
-    commands(words).iter().any(|word| matches!(*word, "close" | "quit" | "exit"))
-        && !words.iter().any(|word| matches!(*word, "--help" | "-h"))
+    commands(words).iter().any(|word| matches!(*word, "close" | "quit" | "exit")) && !asks_help(words)
+}
+
+fn asks_help(words: &[&str]) -> bool {
+    words.iter().any(|word| matches!(*word, "--help" | "-h"))
 }
 
 fn closes_all(words: &[&str]) -> bool {
@@ -661,12 +874,18 @@ fn start_file(dir: &Path) -> PathBuf {
 fn stop_orphans(dir: &Path) -> Result<()> {
     // Chromium writes over its environment, and Lightpanda has no profile.
     let marks = [
-        ("cmdline", format!("--user-data-dir={}", dir.join("profile").display())),
-        ("environ", format!("AGENT_BROWSER_ACTION_POLICY={}", policy(dir).display())),
+        ("chrom", "cmdline", format!("--user-data-dir={}", dir.join("profile").display())),
+        ("lightpanda", "environ", format!("AGENT_BROWSER_ACTION_POLICY={}", policy(dir).display())),
     ];
     for entry in fs::read_dir("/proc").map_err(|e| e.to_string())?.flatten() {
         let process = entry.path();
-        let carries = marks.iter().any(|(file, mark)| {
+        let Ok(program) = fs::read_link(process.join("exe")) else { continue };
+        let program = program.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let is_ours = marks.iter().any(|(browser, file, mark)| {
+            // Any other program may name the profile too, such as an editor or a search.
+            if !program.contains(browser) {
+                return false;
+            }
             let text = fs::read(process.join(file)).unwrap_or_default();
             // Chromium also joins its arguments with spaces.
             let is_mark = |part: &[u8]| {
@@ -674,9 +893,7 @@ fn stop_orphans(dir: &Path) -> Result<()> {
             };
             (0..text.len()).any(|start| is_mark(&text[start..]))
         });
-        // A command or the live page of all sessions may carry it too.
-        let is_browser = fs::read_link(process.join("exe")).is_ok_and(|path| !is_agent_browser(&path));
-        if carries && is_browser {
+        if is_ours {
             let name = format!("process {}", entry.file_name().display());
             eprintln!("fox: stopping {name}, left by a crashed browser");
             let _ = Command::new("kill").arg("-9").arg(entry.file_name()).status();
@@ -704,7 +921,11 @@ fn empty(dir: &Path) -> Result<()> {
 /// Removes what sessions left behind when they crashed, except the one about to start.
 fn sweep(root: &Path, starting: &Path) -> Result<()> {
     for dir in sessions(root)? {
-        if dir == starting || running(&dir).is_some() || locked(&dir).unwrap_or(true) {
+        if dir == starting || locked(&dir).unwrap_or(true) {
+            continue;
+        }
+        if running(&dir).is_some() {
+            close_left(root, &dir)?;
             continue;
         }
         let Some(_start) = claim(&dir, START_LOCK, false)? else { continue };
@@ -718,6 +939,16 @@ fn sweep(root: &Path, starting: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Closes the browser of a script that was killed. A script removes its lock file when it ends.
+fn close_left(root: &Path, dir: &Path) -> Result<()> {
+    let (Some(name), true) = (dir.file_name(), dir.join(SCRIPT_LOCK).exists()) else { return Ok(()) };
+    let Some(_script) = claim(dir, SCRIPT_LOCK, false)? else { return Ok(()) };
+    let name = name.to_string_lossy().into_owned();
+    eprintln!("fox: closing the browser of session '{name}', left by a killed script");
+    remove(&dir.join(SCRIPT_LOCK))?;
+    Session::open(root, name, None, None)?.close()
 }
 
 pub fn locked(dir: &Path) -> io::Result<bool> {

@@ -1,6 +1,6 @@
 ---
 name: fox
-description: "Use for any work in a real browser, before Claude in Chrome, Playwright, Selenium or a script of your own: open, click, fill, log in, download PDFs and files, or write a script that repeats it over many pages. Runs headless, keeps logins, and hands the page to the person for a login or a captcha. Triggers: download these papers, stahni PDF, skript na stahovani, get the invoice from this site, log in to this site, prihlas se, automate this site, scrape, browser script, fox. Not for a plain search or page: web-ladder."
+description: "Use for work in a real browser: open, click, fill, log in, download PDFs and files, or write a script that repeats it over many pages. Runs headless, keeps logins, and hands the page to the person for a login or a captcha. Triggers: download these papers, get the invoice from this site, log in to this site, automate this site, scrape, browser script, fox. Not for a plain web search or a page that a simple fetch can read."
 ---
 
 # fox
@@ -19,6 +19,7 @@ fox snapshot -i                              # controls with refs like @e3
 fox click @e3; fox fill "#q" "text"; fox wait ".result"
 fox eval "document.title"                     # runs JavaScript in the page
 fox download "a.pdf-link" out/paper.pdf      # clicks it in the open page, keeps the original file
+fox download-url <url> out/paper.pdf         # for a direct address of a file
 fox close                                    # always: nothing else stops the browser
 ```
 
@@ -28,6 +29,7 @@ fox close                                    # always: nothing else stops the br
 - `fox status` shows every open browser and its memory. Close yours, leave the others alone.
 - A click takes about 2 s, since the pointer moves like a person. `--input-mode instant` on your
   own test pages.
+- "has no open page" means the browser ended or was never opened: `fox open` again.
 - "is covered by" in an error is mostly a cookie banner: click its button, then `fox wait` for your
   element, because some sites load the page again.
 
@@ -45,18 +47,21 @@ catch (error) { page.handoff(`Sign in, please: ${error}`); page.download("#invoi
 ```
 
 For many pages, `parallel(list, 6, |page, item| { page.open(item); page.title() })` runs six
-browsers at once (250 MB each) and returns the answers in order. Split
+browsers at once (250 MB each) and returns the answers in order. An error does not stop the other
+items, but then all answers are lost, so write each result with `append("out.tsv", line)`. Split
 the work by site, one browser each, because several on one site get a 429.
 
 Calls: `open(url)`, `open(url, "lightpanda")`, `page.click`, `fill`, `press`, `wait`, `title`, `url`,
-`text`, `value`, `snapshot`, `js`, `download`, `screenshot`, `handoff`, `run([...])` for any other
-command, `read_tsv(file)`, `exists(file)`, `args`. A failed call throws. The browser closes at the
+`text`, `value`, `snapshot`, `js`, `download`, `download_url(url, file)`, `screenshot`,
+`handoff(message, minutes)`, `run([...])` for any other command, `read_tsv(file)`, `exists(file)`,
+`append(file, line)`, `args`. A failed call throws. The browser closes at the
 end by itself.
 
 Many files from many sites: do not write a new script. Run `papers.rhai <list.tsv> <directory>`,
 next to this file. The list has the columns `file`, `url`, `before` (a cookie banner's button, or
-empty) and `button`, with tabs between. Look at one page per site to find the selectors, run the
-first ten lines, then the whole list. A second run skips what is there.
+empty) and `button` (empty when `url` is the PDF itself), with tabs between. Look at one page per site to find the selectors, run the
+first ten lines, then the whole list. A second run skips what is there. For
+cron add a third argument: the minutes to wait for a human per site, 0 to ask nobody.
 
 ## A login, a captcha, a payment
 
@@ -65,11 +70,11 @@ Never ask for a password or a code and never type one, because it would stay in 
 1. Open the page, then `fox handoff "<what to do>"` as a background command. It notifies the
    person and returns when they give the page back.
 2. Tell the person in your reply: work in http://localhost:4848, then run
-   `fox --session <name> return` in a terminal. Only they can run it.
+   `fox --session <name> return` in a terminal. That is theirs to run, never yours.
 3. Until then every command on that session is refused. That is the design, so wait, and do not
    look for a way around it.
 
-The login is kept, encrypted, for every later session and script, so ask once per site. A login
+The login is kept, encrypted, for every browser that starts later, so ask once per site. A login
 made without `fox handoff` is gone after `fox close`.
 
 ## Hold back

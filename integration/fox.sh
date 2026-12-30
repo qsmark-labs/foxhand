@@ -22,7 +22,16 @@ set -euo pipefail
 "$1" download "#inline" "$4/$3-inline.pdf"
 EOF
 
-f open "$url/login" >/dev/null
+is "fox tells its own version" "$(f --version)" "fox $(sed -n 's/^version = "\(.*\)"/\1/p' "$(dirname "$0")/../Cargo.toml")"
+is "and its own help" "$(f handoff --help | head -1 | cut -c1-22 | xargs)" "fox [--session <name>]"
+f get url >"$work/out" 2>&1 && fail "a command without a page started a browser"
+is "a command without a page says so" "$(grep -c 'no open page' "$work/out")" 1
+is "help needs no page" "$(f click --help | grep -c '^Usage')" 1
+refused "a browser of somebody else" f connect 9222
+f read "$url/login" >/dev/null
+is "read leaves nothing running" "$(f status)" "no browser is open"
+f open "$url/login" >/dev/null 2>"$work/err"
+is "no noise about the start" "$(cat "$work/err")" ""
 f fill "#user" tester >/dev/null
 f click "#signin" >/dev/null
 f wait "#month" >/dev/null
@@ -35,6 +44,24 @@ for month in 2026-11 2026-12; do
   is "script $month, attachment" "$(sum "$work/$month.pdf")" "$want"
   is "script $month, PDF that opens in the tab" "$(sum "$work/$month-inline.pdf")" "$want"
 done
+
+is "the key is private" "$(stat -c '%a %s' "$work/.config/fox/key")" "600 32"
+f download-url "$url/inline" "$work/direct.pdf" >/dev/null
+is "a file by its address, with the login" "$(sum "$work/direct.pdf")" "$want"
+f open "$url/inline" >"$work/out" 2>&1 && fail "a file opened as a page"
+is "a file is not a page, and fox says what to do" "$(grep -c 'fox download-url' "$work/out")" 1
+f open "data:text/html,<a id=x href='data:text/csv,no' download=x>x</a>" >/dev/null
+refused "something else than a PDF" f download "#x" "$work/no.pdf"
+[ ! -e "$work/no.pdf" ] || fail "the wrong file was kept"
+[ ! -e "$work/Downloads" ] || fail "a file was dropped into the home directory"
+refused "an address without http" f download-url file:///etc/passwd "$work/passwd"
+f open 'data:text/html,<p id=p></p><script>p.textContent = "a\x1b]52;c;eA==\x07b\x9bc"</script>' >/dev/null
+is "a page cannot control the terminal" "$(f get text "#p" | od -An -c | tr -d ' \n')" 'a]52;c;eA==bc\n'
+printf '{"json": true}' >"$work/agent-browser.json"
+f open 'data:text/html,<input id=d type=date>' >/dev/null
+(cd "$work" && f fill "#d" 2026-12-31 >/dev/null)
+is "a project's settings do not change what fox reads" "$(f get value "#d")" 2026-12-31
+rm "$work/agent-browser.json"
 
 # The same login on another engine, chosen inside a script, then back to Chromium.
 cat >"$work/read.sh" <<'EOF'
@@ -75,7 +102,27 @@ f --engine lightpanda open "$url/invoices" >/dev/null
 f quit >/dev/null
 f open "$url/invoices" >/dev/null
 is "quit forgets the engine too" "$(agent)" false
+f --session light --engine lightpanda open "$url/login" >/dev/null
+light=$(pgrep -f "lightpanda.*serve" | while read -r pid; do grep -qzF "$work" "/proc/$pid/environ" 2>/dev/null && echo "$pid"; done | head -1)
+is "lightpanda sends no telemetry" "$(tr '\0' '\n' <"/proc/$light/environ" | grep TELEMETRY)" LIGHTPANDA_DISABLE_TELEMETRY=true
+f --session light close >/dev/null
+# A program that only names the profile is not a browser.
+bash -c 'sleep 60; : "$0"' "--user-data-dir=$work/.local/share/fox/other/profile" >/dev/null 2>&1 &
+innocent=$!
+f --session other open about:blank >/dev/null
+f --session other close >/dev/null
+kill "$innocent" || fail "a program that only names the profile was killed"
+echo "ok   only browsers are stopped"
 nonce=$(f get text "#nonce")
+
+# A foreign program on the port of the live page.
+"$fixture" -addr 127.0.0.1:4848 >/dev/null 2>&1 &
+squatter=$!
+until curl -s http://127.0.0.1:4848/login >/dev/null; do sleep 0.05; done
+f take >"$work/out" 2>&1 && fail "take did not notice another program on its port"
+is "take notices another program on its port" "$(grep -c 'another program uses it' "$work/out")" 1
+kill "$squatter"
+human_returns default
 
 cat >"$work/loop.sh" <<'EOF'
 set -euo pipefail
@@ -102,5 +149,14 @@ curl -sf http://localhost:4848 >/dev/null || fail "no live page"
 human_returns default
 if curl -sf http://localhost:4848 >/dev/null; then fail "the live page is still served"; fi
 f fill "#note" back >/dev/null
+FOX_NOTIFY="printf '%s|%s' \"\$1\" \"\$2\" >'$work/own'; exit 3" "$fox" --session own handoff "it's here" 1 >"$work/out" 2>&1 &
+loop=$!
+until_in "return" "$work/own"
+is "an own command gets the message" "$(head -1 "$work/own")" "it's here|http://localhost:4848"
+until_in "nobody was notified: FOX_NOTIFY" "$work/out"
+if wait "$loop"; then fail "a handoff nobody answered reported success"; fi
+loop=
+is "a handoff ends after its minutes" "$(grep -c 'nobody gave the page back in time' "$work/out")" 1
+is "and leaves nothing" "$(f status | grep -c own || true)" 0
 is "agent works after return" "$(f get value "#note")" back
 is "same page all along" "$(f get text "#nonce")" "$nonce"

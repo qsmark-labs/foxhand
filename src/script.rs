@@ -1,10 +1,10 @@
 //! `fox run`: Rhai scripts that drive one session.
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 
@@ -13,8 +13,8 @@ use rhai::{
     Scope,
 };
 
-use crate::Result;
 use crate::session::{STOPPED, Session, at, say};
+use crate::{Result, minutes};
 
 type Answer<T> = std::result::Result<T, Box<EvalAltResult>>;
 
@@ -91,7 +91,8 @@ pub fn run(mut session: Session, engine_name: Option<String>, file: &str, args: 
 }
 
 /// Calls `work` with every item of `list`, on up to `browsers` browsers at once. Gives the answers in
-/// the order of the list. The first error lets the running calls end and starts no other.
+/// the order of the list. An error does not stop the other items. At the end it throws all errors with
+/// their items. Only a stop, or a human who took over, ends it before.
 fn parallel(
     engine: &Engine,
     script: &AST,
@@ -103,7 +104,7 @@ fn parallel(
     let browsers =
         usize::try_from(browsers).ok().filter(|n| *n > 0).ok_or("parallel needs at least 1 browser")?;
     let next = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
+    let errors = Mutex::new(Vec::new());
     let answers = Mutex::new(vec![Dynamic::UNIT; list.len()]);
     let drive = |number: usize| -> Answer<()> {
         let session = main.session().sibling(number)?;
@@ -112,24 +113,25 @@ fn parallel(
         let page = Page::new(session);
         let result = loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
-            let Some(item) = list.get(index).filter(|_| !failed.load(Ordering::Relaxed)) else {
-                break Ok(());
-            };
+            let Some(item) = list.get(index) else { break Ok(()) };
             match work.call::<Dynamic>(engine, script, (page.clone(), item.clone())) {
                 Ok(answer) => answers.lock().unwrap_or_else(PoisonError::into_inner)[index] = answer,
-                Err(error) => break Err(error),
+                Err(error) if matches!(error.unwrap_inner(), EvalAltResult::ErrorTerminated(..)) => {
+                    // The other browsers start nothing more.
+                    next.store(list.len(), Ordering::Relaxed);
+                    break Err(error);
+                }
+                Err(error) => {
+                    errors
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((index, error.unwrap_inner().to_string()));
+                }
             }
         };
-        // Known before the browser closes, so that the others start nothing more.
-        failed.fetch_or(result.is_err(), Ordering::Relaxed);
         let closed = page.session().finish(reserved);
         result?;
         Ok(closed?)
-    };
-    let drive = |number| {
-        let end = drive(number);
-        failed.fetch_or(end.is_err(), Ordering::Relaxed);
-        end
     };
     let drive = &drive;
     let ends: Vec<Answer<()>> = thread::scope(|scope| {
@@ -141,6 +143,13 @@ fn parallel(
             .collect()
     });
     ends.into_iter().collect::<Answer<()>>()?;
+    let mut errors = errors.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if !errors.is_empty() {
+        errors.sort_unstable();
+        let lines: Vec<_> =
+            errors.iter().map(|(index, error)| format!("\n{}: {error}", list[*index])).collect();
+        return Err(format!("{} of {} failed:{}", errors.len(), list.len(), lines.concat()).into());
+    }
     Ok(answers.into_inner().unwrap_or_else(PoisonError::into_inner))
 }
 
@@ -197,11 +206,20 @@ fn engine(page: &Page, script: &Arc<OnceLock<AST>>) -> Engine {
     engine.register_fn("download", |page: &mut Page, button: &str, file: &str| {
         page.step(|session| download(session, button, Path::new(file)))
     });
+    engine.register_fn("download_url", |page: &mut Page, url: &str, file: &str| {
+        page.step(|session| download_url(session, url, Path::new(file)))
+    });
     engine.register_fn("handoff", |page: &mut Page, message: &str| {
-        page.step(|session| session.handoff(message))
+        page.step(|session| session.handoff(message, None))
+    });
+    engine.register_fn("handoff", |page: &mut Page, message: &str, limit: i64| {
+        page.step(|session| session.handoff(message, Some(minutes(limit)?)))
     });
 
     engine.register_fn("exists", |file: &str| Path::new(file).exists());
+    engine.register_fn("append", |file: &str, line: &str| -> Answer<()> {
+        append(Path::new(file), line).map_err(Into::into)
+    });
     engine.register_fn("read_tsv", |file: &str| -> Answer<Array> {
         read_tsv(Path::new(file)).map_err(Into::into)
     });
@@ -213,8 +231,41 @@ fn value(json: &str) -> Dynamic {
     serde_json::from_str(json).unwrap_or_else(|_| json.to_owned().into())
 }
 
+/// Adds a line to a file. The browsers of `parallel` may write to the same one.
+fn append(file: &Path, line: &str) -> Result<()> {
+    if let Some(folder) = file.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+        fs::create_dir_all(folder).map_err(at(folder))?;
+    }
+    let mut target = fs::OpenOptions::new().append(true).create(true).open(file).map_err(at(file))?;
+    target.write_all(format!("{line}\n").as_bytes()).map_err(at(file))
+}
+
+/// Saves the file at an address through a link in the open page, so it goes with the login. When the
+/// site sends a page instead, such as its login, the browser is there afterwards.
+pub fn download_url(session: &Session, url: &str, file: &Path) -> Result<()> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err(format!("'{url}' does not start with http:// or https://"));
+    }
+    if !session.is_open() {
+        session.perform(&["open", "about:blank"])?;
+    }
+    let url = serde_json::Value::from(url);
+    session.perform(&[
+        "eval",
+        &format!(
+            "(() => {{ const link = document.createElement('a'); link.id = 'fox-download'; link.href = {url};
+            link.onclick = (event) => event.stopPropagation();
+            link.style = 'position:fixed;inset:0;z-index:2147483647'; document.documentElement.append(link); }})()"
+        ),
+    ])?;
+    let saved = download(session, "#fox-download", file);
+    // The page may have moved on, and then the link is gone too.
+    let _ = session.perform(&["eval", "document.querySelector('#fox-download')?.remove()"]);
+    saved
+}
+
 /// Saves the whole file or nothing. A name that ends with .pdf takes only a PDF.
-fn download(session: &Session, button: &str, file: &Path) -> Result<()> {
+pub fn download(session: &Session, button: &str, file: &Path) -> Result<()> {
     let file = std::path::absolute(file).map_err(at(file))?;
     let folder = file.parent().ok_or_else(|| format!("{} is not a file name", file.display()))?;
     let partial = folder.join(format!(".fox-{}", session.name));
@@ -235,7 +286,11 @@ fn download(session: &Session, button: &str, file: &Path) -> Result<()> {
         fs::rename(&new, &file).map_err(at(&file))
     });
     let removed = fs::remove_dir_all(&partial).map_err(at(&partial));
-    saved.and(removed)
+    saved.map_err(|error| match session.perform(&["get", "url"]) {
+        Ok(url) if error.contains("timed out") => format!("no file came in time, the page is now {url}"),
+        _ => error,
+    })?;
+    removed
 }
 
 /// One map per line. The first line names the columns.
