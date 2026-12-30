@@ -20,4 +20,4 @@
 
 **Reject false requirements:** Camoufox specifically, an X server, a VNC server, zero dependencies, full Playwright API compatibility, running a language model in the daemon, perfect website access, 26 MB for the whole application, or automatic fallback across engines.
 
-Canonical release requirement IDs and gates: [PRD](../PRD.md). No named engine is a requirement. Runtime decisions are empirical.
+No named engine is a requirement. Runtime decisions are empirical.
