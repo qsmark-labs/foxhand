@@ -83,7 +83,8 @@ func main() {
 	http.HandleFunc("GET /form", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `<!doctype html><title>Form</title><body style="margin:0;height:3000px;background:green">
 <input id=text style="position:absolute;left:20px;top:20px;width:300px"><button id=go style="position:absolute;left:20px;top:80px;width:200px">Go</button>
-<script>const tell = (body) => fetch("/seen", {method: "POST", body});
+<script>let last; const tell = (body) => last = Promise.resolve(last).then(() => fetch("/seen", {method: "POST", body})); // In order.
+
 document.getElementById("text").oninput = (e) => tell(e.target.value); go.onclick = () => tell("clicked"); onscroll = () => scrollY > 100 && tell("scrolled")</script>`)
 	})
 	http.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request) {

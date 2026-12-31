@@ -68,9 +68,11 @@ fn line(dir: &Path, processes: &HashMap<u32, Vec<u32>>) -> Option<String> {
     let mut line = format!("{name:<24} {engine:<11} {memory:>8}  {holder:<7} {page}");
     if human {
         let task = message(dir).map(|text| format!("{text}\n    ")).unwrap_or_default();
+        // Without an address the live page did not start.
+        let page = view::address(dir).map(|page| format!("{page}, then press Done there, or "));
         line += &format!(
-            "\n    waits for you: {task}{}, then press Done there, or in a terminal: fox --session {name} return",
-            view::address(dir).unwrap_or_default()
+            "\n    waits for you: {task}{}in a terminal: fox --session {name} return",
+            page.unwrap_or_default()
         );
     }
     Some(line)
