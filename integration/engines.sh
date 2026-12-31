@@ -107,5 +107,6 @@ is "and says what to write into the file" "$(tail -1 "$work/out")" 'can = ["logi
 is "doctor leaves nothing" "$(f status)" "no browser is open"
 
 command cp "$examples/firefox.toml" "$engines/"
-f doctor firefox >"$work/out" 2>&1 || fail "Firefox: $(cat "$work/out")"
+# It waits 30 s for a PDF that Firefox never saves, and the first start of Firefox can take as long.
+timeout 150 "$fox" doctor firefox >"$work/out" 2>&1 || fail "Firefox: $(cat "$work/out")"
 is "Firefox does what its example says" "$(grep -cE '^ok    (login|download|takeover)$|^no    pdf: ' "$work/out")" 4
