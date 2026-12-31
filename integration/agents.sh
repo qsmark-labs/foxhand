@@ -29,7 +29,7 @@ for agent in one two; do
   as "$agent" take >/dev/null
 done
 "$fox" status >"$work/status"
-is "status says how to give a page back" "$(grep -c 'waits for you: .*return$' "$work/status")" 2
+is "status says how to give a page back" "$(grep -c 'waits for you: .*http://localhost:4848/[0-9a-f]*/' "$work/status")" 2
 is "the started logins are private" "$(stat -c %a "$work/.agent-browser/sessions")" 700
 human_returns agent-one
 human_returns agent-two

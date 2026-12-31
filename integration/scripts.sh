@@ -92,7 +92,7 @@ run=$!
 until_in "^--app-name.*wait" "$work/notes"
 kill "$run"
 if wait "$run"; then fail "a handoff stopped by a signal reported success"; fi
-if browser_of loop || curl -sf http://localhost:4848 >/dev/null; then fail "a stopped handoff left something running"; fi
+if browser_of loop || curl -s http://localhost:4848 >/dev/null; then fail "a stopped handoff left something running"; fi
 fox --session loop open about:blank >/dev/null 2>&1 || fail "a stopped handoff left the session locked"
 fox --session loop close >/dev/null 2>&1
 echo "ok   a stopped handoff cleans up"
@@ -146,16 +146,14 @@ is "public papers came without a human" "$(cd "$work/out" && echo *.pdf)" "attac
 if fox --session papers get text body 2>/dev/null; then fail "the agent can read during the handoff"; fi
 if fox --session papers return 2>/dev/null; then fail "the agent can end the handoff"; fi
 
-# The human: a click sent from the live page, over the same socket the live page uses.
-curl -sSf --retry 20 --retry-connrefused --retry-delay 1 http://localhost:4848 >/dev/null
+# The human: a click sent from the live page, over its own socket.
 viewer() { AGENT_BROWSER_SESSION=human agent-browser "$@"; }
-viewer open http://localhost:4848 >/dev/null 2>&1
+until_in "Press Done there" "$work/notes"
+viewer open "$(address_of "$work/notes")" >/dev/null 2>&1
 viewer eval "(async () => {
-  const {port} = (await (await fetch('/api/sessions')).json()).find((s) => s.session === 'papers');
-  const socket = new WebSocket('/api/session/' + port + '/stream');
-  await new Promise((done, bad) => { socket.onopen = done; socket.onerror = () => bad(new Error('socket')); });
+  while (socket.readyState !== 1) await new Promise((done) => setTimeout(done, 100));
   for (const eventType of ['mousePressed', 'mouseReleased'])
-    socket.send(JSON.stringify({type: 'input_mouse', eventType, button: 'left', clickCount: 1, x: 20, y: 20}));
+    send('input_mouse', {eventType, button: 'left', clickCount: 1, x: 20, y: 20});
   await new Promise((done) => setTimeout(done, 500));
 })()" >"$work/human" 2>&1 || fail "the live page: $(cat "$work/human")"
 kill -0 "$run" || fail "the script did not wait for the human"

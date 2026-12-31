@@ -122,7 +122,7 @@ nonce=$(f get text "#nonce")
 squatter=$!
 until curl -s http://127.0.0.1:4848/login >/dev/null; do sleep 0.05; done
 f take >"$work/out" 2>&1 && fail "take did not notice another program on its port"
-is "take notices another program on its port" "$(grep -c 'another program uses it' "$work/out")" 1
+is "take notices another program on its port" "$(grep -c 'another program uses port 4848' "$work/out")" 1
 kill "$squatter"
 human_returns default
 
@@ -133,7 +133,7 @@ EOF
 bash "$work/loop.sh" "$fox" >"$work/steps" 2>"$work/loop.err" &
 loop=$!
 timeout 20 bash -c "until [ \$(wc -l <'$work/steps') -ge 3 ]; do sleep 0.05; done"
-f take
+f take >"$work/taken"
 if wait "$loop"; then fail "the script ran on during takeover"; fi
 grep -qE 'a human has control|denied by policy' "$work/loop.err" || fail "the script stopped for another reason: $(cat "$work/loop.err")"
 echo "ok   running script stopped"
@@ -147,14 +147,14 @@ refused "locked: dashboard stop from another session" f --session other dashboar
 refused "locked: batch from another session" f --session other batch "close --all"
 refused "locked: the live page from another session" f --session other open http://localhost:4848
 is "agent-browser itself refuses to read" "$(agent-browser --session default get value "#note" 2>&1 | grep -c 'denied by policy')" 1
-curl -sf http://localhost:4848 >/dev/null || fail "no live page"
+curl -sf "$(address_of "$work/taken")" >/dev/null || fail "no live page"
 human_returns default
-if curl -sf http://localhost:4848 >/dev/null; then fail "the live page is still served"; fi
+if curl -s http://localhost:4848 >/dev/null; then fail "the live page is still served"; fi
 f fill "#note" back >/dev/null
 FOX_NOTIFY="printf '%s|%s' \"\$1\" \"\$2\" >'$work/own'; exit 3" "$fox" --session own handoff "it's here" 1 >"$work/out" 2>&1 &
 loop=$!
-until_in "return" "$work/own"
-is "an own command gets the message" "$(head -1 "$work/own")" "it's here|http://localhost:4848"
+until_in "Press Done there" "$work/own"
+is "an own command gets the message" "$(head -1 "$work/own" | sed 's/[0-9a-f]\{32\}/key/')" "it's here|http://localhost:4848/key/"
 until_in "nobody was notified: FOX_NOTIFY" "$work/out"
 if wait "$loop"; then fail "a handoff nobody answered reported success"; fi
 loop=

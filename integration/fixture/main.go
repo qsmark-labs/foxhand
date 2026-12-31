@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 )
 
 const page = `<!doctype html><title>Invoices</title>
@@ -69,6 +71,20 @@ func main() {
 	}
 	http.HandleFunc("GET /login", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `<!doctype html><title>Login</title><form method=post><label>User <input id=user name=user></label><button id=signin>Sign in</button></form>`)
+	})
+	// A page that tells the site what a human did in it.
+	var seen atomic.Value
+	seen.Store("")
+	http.HandleFunc("GET /seen", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, seen.Load()) })
+	http.HandleFunc("POST /seen", func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen.Store(string(body))
+	})
+	http.HandleFunc("GET /form", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `<!doctype html><title>Form</title><body style="margin:0;height:3000px;background:green">
+<input id=text style="position:absolute;left:20px;top:20px;width:300px"><button id=go style="position:absolute;left:20px;top:80px;width:200px">Go</button>
+<script>const tell = (body) => fetch("/seen", {method: "POST", body});
+document.getElementById("text").oninput = (e) => tell(e.target.value); go.onclick = () => tell("clicked"); onscroll = () => scrollY > 100 && tell("scrolled")</script>`)
 	})
 	http.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "sid", Value: cookie, HttpOnly: true, Path: "/"})

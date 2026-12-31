@@ -6,6 +6,7 @@ mod report;
 mod script;
 mod session;
 mod trial;
+mod view;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ const OWNED: [&str; 13] = [
 const USAGE: &str = "\
 fox [--session <name>] [--engine <name>] [--input-mode human|smooth|instant] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
-fox [--session <name>] return    give the page back to the agent, only from a terminal
+fox [--session <name>] return    give the page back to the agent, from a terminal; Done on the live page does the same
 fox [--session <name>] handoff <message> [minutes]    notify a human, take, and wait for the return
 fox [--session <name>] download-url <url> <file>    save the file at an address, with the login of the browser
 fox [--session <name>] run <script.rhai> [argument]...    run a script and close its browser
@@ -128,6 +129,7 @@ fn run() -> Result<()> {
     };
     match words[..] {
         ["status"] => return report::status(&root),
+        [view::COMMAND] => return view::serve(&root),
         ["doctor"] => return report::doctor(&root),
         ["doctor", engine] => return trial::run(&root, engine),
         ["forget", site] => {
@@ -146,7 +148,11 @@ fn run() -> Result<()> {
     let session = Session::open(&root, name, engine, input)?;
     match words[..] {
         ["take"] => session.take(),
-        ["return"] => session.give_back(),
+        ["return"] => {
+            only_human()?;
+            say(&session.give_back()?);
+            Ok(())
+        }
         ["handoff", message] => {
             stop_on_signal()?;
             session.handoff(message, None)

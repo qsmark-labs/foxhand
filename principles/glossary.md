@@ -11,7 +11,8 @@
 | Ref | Opaque monotonically allocated reference to a specific current DOM node; not a reusable selector. |
 | Locator | User-provided CSS, accessible role/name or current ref. |
 | Lease | Exclusive session mutation authority with monotonic epoch. Observe is not control. Not built, see Takeover. |
-| Takeover | A human has the live page. `fox` refuses every command on it, reading included, until `fox return`. |
+| Takeover | A human has the live page. `fox` refuses every command on it, reading included, until Done on that page or `fox return`. |
+| Live page | The open browser of a session on local port 4848, under a secret address, for the human who has control. |
 | Handoff | A script asks for a takeover and waits for the return. |
 | Controller | Authenticated human web client holding current lease. |
 | Share | Revocable scoped, hashed bearer credential exchanged for local viewer auth. |

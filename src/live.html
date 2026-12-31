@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>fox: you have control</title>
+<style>
+  :root { color-scheme: dark; --back: #16181c; --bar: #22252b; --line: #363a43; --text: #e8eaee; --dim: #a3a9b5; --go: #f0883e; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: var(--back); color: var(--text); font: 15px/1.4 system-ui, sans-serif; }
+  .bar { display: flex; gap: 6px; align-items: center; padding: 6px; background: var(--bar); }
+  header { border-bottom: 1px solid var(--line); }
+  footer { border-top: 1px solid var(--line); padding: 8px; }
+  button, input, select { font: inherit; color: inherit; background: var(--back); border: 1px solid var(--line); border-radius: 8px; height: 40px; }
+  button { min-width: 40px; padding: 0 10px; cursor: pointer; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--go); outline-offset: 1px; }
+  button[aria-pressed=true] { border-color: var(--go); }
+  #address { flex: 1; min-width: 0; padding: 0 10px; font-size: 16px; }
+  #tabs { max-width: 30%; }
+  #tabs[hidden] { display: none; }
+  main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
+  #screen { max-width: 100%; max-height: 100%; background: white; touch-action: pinch-zoom; cursor: default; }
+  #keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
+  #message { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  #message:empty::before { content: "You have control. The agent waits."; color: var(--dim); }
+  #done { background: var(--go); border-color: var(--go); color: #1b1206; font-weight: 600; padding: 0 18px; }
+  #over { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; padding: 24px; text-align: center; background: var(--back); white-space: pre-wrap; }
+  #over[hidden] { display: none; }
+</style>
+<header class="bar">
+  <button data-do="back" aria-label="Back">←</button>
+  <button data-do="forward" aria-label="Forward">→</button>
+  <button data-do="reload" aria-label="Reload">⟳</button>
+  <input id="address" type="text" inputmode="url" aria-label="Address" autocapitalize="off" autocomplete="off" spellcheck="false">
+  <select id="tabs" aria-label="Tabs" hidden></select>
+</header>
+<main>
+  <canvas id="screen" width="1280" height="720" aria-label="The page"></canvas>
+  <!-- Typing goes through a password field, so that a phone does not remember or change the words. -->
+  <input id="keys" type="password" aria-label="Type into the page" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+</main>
+<footer class="bar">
+  <div id="message" role="status">{message}</div>
+  <button id="keyboard" aria-pressed="false" aria-label="Keyboard">⌨</button>
+  <button id="done">Done</button>
+</footer>
+<div id="over" role="alert" hidden></div>
+<script>
+const at = (id) => document.getElementById(id);
+const [screen, keys, address, tabs, message, over] = ["screen", "keys", "address", "tabs", "message", "over"].map(at);
+const paint = screen.getContext("2d");
+const ready = message.textContent;
+let socket, isOver = false, size = { width: 1280, height: 720, scale: 1 };
+
+const send = (type, data) => { if (socket?.readyState === 1) socket.send(JSON.stringify({ type, ...data })); };
+const end = (text) => { isOver = true; over.textContent = text; over.hidden = false; socket?.close(); };
+
+function connect() {
+  const url = new URL("stream", location.href);
+  url.protocol = url.protocol.replace("http", "ws");
+  socket = new WebSocket(url);
+  socket.onmessage = (event) => {
+    const data = JSON.parse(event.data);
+    if (data.type === "frame") draw(data);
+    if (data.type === "url" && document.activeElement !== address) address.value = data.url;
+    if (data.type === "tabs") list(data.tabs);
+  };
+  socket.onclose = async () => {
+    if (isOver) return;
+    const answer = await fetch("ping").catch(() => null);
+    if (answer?.status === 404) return end("This page was given back. You can close it.");
+    message.textContent = "Connecting… If this stays, the page was given back.";
+    setTimeout(connect, 1000);
+  };
+  socket.onopen = () => { message.textContent = ready; };
+}
+
+function draw({ data, metadata, seq }) {
+  const image = new Image();
+  image.onload = () => {
+    if (screen.width !== image.width || screen.height !== image.height) {
+      screen.width = image.width;
+      screen.height = image.height;
+    }
+    size = { width: metadata.deviceWidth || image.width, height: metadata.deviceHeight || image.height, scale: metadata.pageScaleFactor || 1 };
+    paint.drawImage(image, 0, 0);
+    send("ack", { seq });
+  };
+  image.onerror = () => send("ack", { seq });
+  image.src = "data:image/jpeg;base64," + data;
+}
+
+function list(found) {
+  tabs.hidden = found.length < 2;
+  tabs.replaceChildren(...found.map((tab) => new Option(tab.title || tab.url || "New tab", tab.tabId, false, tab.active)));
+  const active = found.find((tab) => tab.active);
+  if (active && document.activeElement !== address) address.value = active.url;
+}
+
+async function order(text) {
+  message.textContent = "…";
+  const answer = await fetch("do", { method: "POST", body: text }).catch(() => null);
+  message.textContent = answer?.ok ? ready : ((await answer?.text()) ?? "fox does not answer");
+}
+
+// The mouse. A tap of a finger arrives as a click too, only scrolling with a finger does not.
+const place = ({ clientX, clientY }) => {
+  const box = screen.getBoundingClientRect();
+  return {
+    x: Math.round((clientX - box.left) * size.width / box.width / size.scale),
+    y: Math.round((clientY - box.top) * size.height / box.height / size.scale),
+  };
+};
+const held = (event) => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
+const mouse = (eventType, event, more) => send("input_mouse", { eventType, ...place(event), modifiers: held(event), ...more });
+const button = (event) => ["left", "middle", "right"][event.button] ?? "none";
+let isDown = false, pointer = "";
+// A finger opens the keyboard of the phone only with its button.
+screen.addEventListener("pointerdown", (event) => { pointer = event.pointerType; });
+screen.addEventListener("mousedown", (event) => {
+  event.preventDefault();
+  isDown = true;
+  if (pointer === "mouse") keys.focus({ preventScroll: true });
+  mouse("mousePressed", event, { button: button(event), clickCount: event.detail || 1 });
+});
+addEventListener("mouseup", (event) => {
+  if (!isDown) return;
+  isDown = false;
+  mouse("mouseReleased", event, { button: button(event), clickCount: event.detail || 1 });
+});
+let moved = 0;
+screen.addEventListener("mousemove", (event) => {
+  if (event.timeStamp - moved < 30) return;
+  moved = event.timeStamp;
+  mouse("mouseMoved", event, { button: event.buttons & 1 ? "left" : "none" });
+});
+screen.addEventListener("contextmenu", (event) => event.preventDefault());
+screen.addEventListener("wheel", (event) => {
+  event.preventDefault();
+  mouse("mouseWheel", event, { deltaX: event.deltaX, deltaY: event.deltaY });
+}, { passive: false });
+const fingers = new Map();
+screen.addEventListener("pointerdown", (event) => { if (event.pointerType === "touch") fingers.set(event.pointerId, event); });
+screen.addEventListener("pointermove", (event) => {
+  const before = fingers.get(event.pointerId);
+  if (!before || fingers.size > 1) return;
+  const [from, to] = [place(before), place(event)];
+  if (Math.abs(from.x - to.x) + Math.abs(from.y - to.y) < 8) return;
+  fingers.set(event.pointerId, event);
+  send("input_mouse", { eventType: "mouseWheel", ...to, deltaX: from.x - to.x, deltaY: from.y - to.y });
+});
+for (const name of ["pointerup", "pointercancel"]) addEventListener(name, (event) => fingers.delete(event.pointerId));
+
+// The keyboard. A real one sends keys. The one of a phone only changes the text of the field, so
+// the difference is typed. The field is never empty, because an empty one does not tell of a backspace.
+const EMPTY = "-".repeat(40);
+let typed = [...EMPTY];
+const clear = () => { keys.value = EMPTY; typed = [...EMPTY]; keys.setSelectionRange(EMPTY.length, EMPTY.length); };
+const TEXT = { Enter: "\r", Tab: "\t" };
+function press(key, code, keyCode, modifiers, isUp) {
+  const text = TEXT[key] ?? ([...key].length === 1 && !(modifiers & 6) ? key : undefined);
+  const data = { key, code, windowsVirtualKeyCode: keyCode, modifiers };
+  if (!isUp) send("input_keyboard", { eventType: text ? "keyDown" : "rawKeyDown", text, ...data });
+  if (isUp !== false) send("input_keyboard", { eventType: "keyUp", ...data });
+}
+const CODES = { "\n": ["Enter", 13], "\t": ["Tab", 9] };
+function type(text) {
+  for (const letter of text.replace(/\r\n?/g, "\n")) {
+    const [key, code] = CODES[letter] ?? [letter, /[a-z0-9]/i.test(letter) ? letter.toUpperCase().charCodeAt(0) : 0];
+    press(key, "", code, 0);
+  }
+}
+keys.addEventListener("keydown", (event) => {
+  const isPaste = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v";
+  if (isPaste || event.isComposing || ["Unidentified", "Dead", "Process"].includes(event.key)) return;
+  event.preventDefault();
+  // AltGr reports Ctrl and Alt, but it only makes another letter.
+  press(event.key, event.code, event.keyCode, event.getModifierState("AltGraph") ? 0 : held(event), false);
+});
+keys.addEventListener("keyup", (event) => {
+  if (event.isComposing || ["Unidentified", "Dead", "Process"].includes(event.key)) return;
+  send("input_keyboard", { eventType: "keyUp", key: event.key, code: event.code, windowsVirtualKeyCode: event.keyCode, modifiers: held(event) });
+});
+keys.addEventListener("input", () => {
+  // Whole letters, because an emoji counts as two in a string.
+  const now = [...keys.value];
+  let same = 0;
+  while (same < typed.length && typed[same] === now[same]) same++;
+  for (let gone = typed.length - same; gone > 0; gone--) press("Backspace", "Backspace", 8, 0);
+  type(now.slice(same).join(""));
+  typed = now;
+  if (now.length < 10 || now.length > 200) clear();
+});
+// The field has one line, so it would lose the line breaks.
+keys.addEventListener("paste", (event) => { event.preventDefault(); type(event.clipboardData.getData("text")); });
+keys.addEventListener("focus", () => { clear(); at("keyboard").ariaPressed = "true"; });
+keys.addEventListener("blur", () => { at("keyboard").ariaPressed = "false"; });
+at("keyboard").addEventListener("mousedown", (event) => event.preventDefault());
+at("keyboard").addEventListener("click", () => document.activeElement === keys ? keys.blur() : keys.focus({ preventScroll: true }));
+
+for (const item of document.querySelectorAll("[data-do]")) item.addEventListener("click", () => order(item.dataset.do));
+address.addEventListener("focus", () => address.select());
+address.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || !address.value.trim()) return;
+  order("open " + address.value.trim());
+  address.blur();
+});
+tabs.addEventListener("change", () => order("tab " + tabs.value));
+at("done").addEventListener("click", async () => {
+  at("done").disabled = true;
+  message.textContent = "Giving the page back…";
+  const answer = await fetch("return", { method: "POST" }).catch(() => null);
+  const text = (await answer?.text()) ?? "fox does not answer. Press Done again.";
+  if (answer?.ok || (await fetch("ping").catch(() => null))?.status === 404) return end(text + "\nYou can close this page.");
+  message.textContent = text;
+  at("done").disabled = false;
+});
+connect();
+</script>
+</html>
