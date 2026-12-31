@@ -24,7 +24,6 @@ click() {
   viewer mouse up >/dev/null
 }
 # The agent cannot read during a takeover, so the test asks the site what arrived.
-# shellcheck disable=SC2016
 sees() { timeout 20 bash -c 'until curl -s "$0/seen" | grep -qxF -- "$1"; do sleep 0.1; done' "$url" "$1" || fail "$2: the site saw '$(curl -s "$url/seen")', not '$1'"; echo "ok   $2"; }
 
 f open "$url/form" >/dev/null
@@ -81,12 +80,13 @@ is "a tap beside it closes the keyboard" "$(tap 600 400)" false
 is "a tap on a button opens none" "$(tap 100 90)" false
 
 viewer eval "(() => { const a = document.getElementById('address'); a.focus(); a.value = '$url/login'; a.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'})); return 1; })()" >/dev/null
-# shellcheck disable=SC2016
 until_address() { timeout 20 bash -c 'until [ "$(AGENT_BROWSER_SESSION=viewer agent-browser eval "document.activeElement.blur(), document.getElementById(\"address\").value" 2>/dev/null)" = "\"$0\"" ]; do sleep 0.2; done' "$1" || fail "$2"; echo "ok   $2"; }
 until_address "$url/login" "the address bar opens a page"
 viewer click '[data-do=back]' >/dev/null
 until_address "$url/form" "back goes back"
 
+# While a button works, its kind of command passes, so wait for its end.
+viewer eval "(async () => { while (message.textContent === '…') await new Promise((done) => setTimeout(done, 50)); return 1; })()" >/dev/null
 is "the agent cannot go to another page meanwhile" "$(agent-browser --session default open "$url/login" 2>&1 | grep -c 'denied by policy')" 1
 
 # Two humans at once, each on an own address.
@@ -130,3 +130,5 @@ is "the human reads what to do" "$(curl -s "$page" | grep -c 'Press the button</
 is "Done answers" "$(curl -s -X POST "${page}return" | head -1)" "The agent has control of session 'wait'."
 wait "$run" || fail "the script did not go on: $(cat "$work/out")"
 is "a script goes on after Done" "$(tail -1 "$work/out")" "went on in $url/form"
+timeout 5 bash -c 'while curl -s http://localhost:4848 >/dev/null; do sleep 0.1; done' || fail "the live page runs on after the last Done"
+echo "ok   the live page ends after the last Done"

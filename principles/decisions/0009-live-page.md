@@ -14,6 +14,7 @@
 
 - The page works under any host name, so the address holds a secret. It is new for every takeover, and without it the port shows nothing.
 - An agent that knows the address could press Done. The lock stays cooperative, see ADR-0005.
+- For the moment a button of the page works, the lock lets the same kind of command through, also from an agent that calls agent-browser directly. `fox` refuses it.
 - The page runs as an own process, for all sessions, and ends when the last page is given back.
 
 **Declined:** the dashboard with a proxy in front, because it does not work on a phone.

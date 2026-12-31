@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     env:
       # Runs on every distribution, because nothing is linked from the system.
@@ -24,9 +24,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+      - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2.91.14
         with:
-          tool: cargo-audit
+          tool: cargo-audit,shellcheck
       - run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy --target "$target"
           rustup default stable
@@ -58,7 +58,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: test
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: write
