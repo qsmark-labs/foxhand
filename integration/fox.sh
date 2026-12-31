@@ -7,7 +7,8 @@ cleanup() {
   [ -z "${loop:-}" ] || kill "$loop" 2>/dev/null || true
   human_returns default || true
   f close >/dev/null 2>&1 || true
-  kill "$site" && wait "$site" || true
+  kill "$site" 2>/dev/null || true
+  wait "$site" || true
   rm -rf "$work"
 }
 trap cleanup EXIT
