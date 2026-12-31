@@ -62,6 +62,23 @@ viewer eval "(async () => { const box = screen_.getBoundingClientRect(); const g
   go('pointerdown', 300); for (let y = 280; y > 40; y -= 20) { go('pointermove', y); await new Promise((r) => setTimeout(r, 20)); } go('pointerup', 40); return 1; })()" >/dev/null
 sees scrolled "a finger scrolls"
 
+
+# A finger that taps. The human sees the keyboard when the hidden field has the focus.
+tap() {
+  viewer eval "(async () => { const box = screen_.getBoundingClientRect();
+    const at = {bubbles: true, cancelable: true, clientX: box.left + $1 * box.width / screen_.width, clientY: box.top + $2 * box.height / screen_.height};
+    screen_.dispatchEvent(new PointerEvent('pointerdown', {pointerId: 8, pointerType: 'touch', ...at}));
+    screen_.dispatchEvent(new PointerEvent('pointerup', {pointerId: 8, pointerType: 'touch', ...at}));
+    for (const type of ['mousedown', 'mouseup', 'click']) screen_.dispatchEvent(new MouseEvent(type, at));
+    await new Promise((done) => setTimeout(done, 1500));
+    return document.activeElement.id === 'keys'; })()"
+}
+viewer eval "document.activeElement.blur(), order('open $url/form'), 1" >/dev/null
+viewer wait 1500 >/dev/null
+is "a tap into a text field opens the keyboard" "$(tap 100 30)" true
+is "a tap beside it closes the keyboard" "$(tap 600 400)" false
+is "a tap on a button opens none" "$(tap 100 90)" false
+
 viewer eval "(() => { const a = document.getElementById('address'); a.focus(); a.value = '$url/login'; a.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'})); return 1; })()" >/dev/null
 until_address() { timeout 20 bash -c 'until [ "$(AGENT_BROWSER_SESSION=viewer agent-browser eval "document.activeElement.blur(), document.getElementById(\"address\").value" 2>/dev/null)" = "\"$0\"" ]; do sleep 0.2; done' "$1" || fail "$2"; echo "ok   $2"; }
 until_address "$url/login" "the address bar opens a page"

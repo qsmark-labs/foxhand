@@ -25,6 +25,8 @@ const LOCK: &str = r#"{"default":"deny","allow":["url"]}"#;
 /// While one button of the live page works.
 const BUTTON: &str =
     r#"{"default":"deny","allow":["url","navigate","back","forward","reload","tab_switch","tab_list"]}"#;
+/// While the live page asks whether the human tapped a text field.
+const QUESTION: &str = r#"{"default":"deny","allow":["evaluate"]}"#;
 /// Ends a stopped handoff: the page is closed before anybody can read it.
 const CLOSING: &str = r#"{"default":"deny","allow":["close"]}"#;
 /// `return` keeps the login before the agent may go on.
@@ -545,13 +547,23 @@ impl Session {
 
     /// Runs what the human asked for on the live page.
     pub fn act(&self, words: &[&str]) -> Result<String> {
+        self.let_through(BUTTON, words)
+    }
+
+    /// Runs one fixed question of the live page about the open page.
+    pub fn ask(&self, script: &str) -> Result<String> {
+        self.let_through(QUESTION, &["eval", script])
+    }
+
+    /// One command through the lock.
+    fn let_through(&self, policy: &str, words: &[&str]) -> Result<String> {
         let _turn = claim(&self.dir, TURN_LOCK, true)?;
         let _starting = claim(&self.dir, START_LOCK, true)?;
         // Without a browser agent-browser would start an empty one.
         if !self.is_locked()? || !self.is_open() || engine::is_dead(&self.dir) {
             return Err("the browser is gone".to_owned());
         }
-        self.set_policy(BUTTON)?;
+        self.set_policy(policy)?;
         let done = self.call(self.browser(), words, "");
         self.set_policy(LOCK)?;
         done

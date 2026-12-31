@@ -115,7 +115,6 @@ const held = (event) => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (even
 const mouse = (eventType, event, more) => send("input_mouse", { eventType, ...place(event), modifiers: held(event), ...more });
 const button = (event) => ["left", "middle", "right"][event.button] ?? "none";
 let isDown = false, pointer = "";
-// A finger opens the keyboard of the phone only with its button.
 screen.addEventListener("pointerdown", (event) => { pointer = event.pointerType; });
 screen.addEventListener("mousedown", (event) => {
   event.preventDefault();
@@ -133,6 +132,21 @@ screen.addEventListener("mousemove", (event) => {
   if (event.timeStamp - moved < 30) return;
   moved = event.timeStamp;
   mouse("mouseMoved", event, { button: event.buttons & 1 ? "left" : "none" });
+});
+// A tap into a text field opens the keyboard of the phone. Only the browser of the agent knows what was
+// tapped. An iPhone opens a keyboard only during the tap itself, so there it opens first and closes again.
+const isApple = /iPhone|iPad|Mac/.test(navigator.userAgent);
+let taps = 0;
+screen.addEventListener("click", async () => {
+  if (pointer !== "touch") return;
+  const tap = ++taps, wasOpen = document.activeElement === keys;
+  if (isApple) keys.focus({ preventScroll: true });
+  await new Promise((done) => setTimeout(done, 100));
+  const answer = await fetch("focus", { method: "POST" }).catch(() => null);
+  const what = answer?.ok ? (await answer.text()).replaceAll('"', "") : "frame";
+  if (tap !== taps) return;
+  if (what === "field" || (what === "frame" && wasOpen)) keys.focus({ preventScroll: true });
+  else keys.blur();
 });
 screen.addEventListener("contextmenu", (event) => event.preventDefault());
 screen.addEventListener("wheel", (event) => {
