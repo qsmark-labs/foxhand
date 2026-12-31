@@ -44,7 +44,7 @@ fox click "a"
 fox download "a.pdf" paper.pdf        # clicks it and saves the original file, the page stays open
 fox download-url <url> paper.pdf      # the same for a direct address, with the login of the browser
 fox take                              # the agent is locked out, a human works in the live page
-fox return                            # from a terminal: the agent continues in the same page
+fox return                            # the agent continues in the same page; Done on the live page does the same
 fox handoff "Sign in, please" 30      # notify a human, take, wait up to 30 minutes for the return
 fox --engine lightpanda open <url>    # a light engine, until the next close or --engine
 fox doctor firefox                    # find out what a browser can do
@@ -92,7 +92,9 @@ Every agent has its own page. The session is named after `CLAUDE_CODE_SESSION_ID
 
 ### Takeover
 
-- The live page is <http://localhost:4848>. From another machine or a phone, open a tunnel first and use the same address there: `ssh -L 4848:localhost:4848 <machine>`.
+- The live page is the browser the agent uses, shown in yours. You click, scroll, type, go back, open an address and change tabs. **Done** gives it back.
+- `fox take` and `fox handoff` print its address, `http://localhost:4848/<secret>/`. The secret is new for every takeover and ends with it.
+- For another machine or a phone, redirect the port and keep the path: `tailscale serve --bg 4848` for your tailnet, or `ssh -L 4848:localhost:4848 <machine>`. Use HTTPS or a tunnel, because what you type goes through it.
 - `fox handoff` shows a desktop notification. Set `FOX_NOTIFY` to a shell command to be told elsewhere. It gets the message as `$1` and the instructions as `$2`: `export FOX_NOTIFY='curl -s -d "$1" https://ntfy.sh/<your topic>'`.
 - During a takeover the agent can neither act nor read, so it does not see a password being typed. Other sessions go on, but not with `batch`, `dashboard`, `close --all` or an address on port 4848.
 - The lock is against mistakes, not against an agent that wants around it. An agent with a shell can call agent-browser itself or pretend to be a terminal. [SECURITY.md](SECURITY.md) says what fox protects and what not.

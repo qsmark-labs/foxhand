@@ -8,12 +8,12 @@ use std::process::Command;
 use std::thread;
 use std::time::Instant;
 
-use crate::Result;
 use crate::engine::{Engine, PID, names};
 use crate::logins;
 use crate::session::{
-    DASHBOARD, Session, address, engine_of, has_script, locked, message, running, say, sessions, tool_path,
+    Session, address, engine_of, has_script, locked, message, running, say, sessions, tool_path,
 };
+use crate::{Result, view};
 
 /// The versions fox was tested with. `install.sh` reads the same file.
 const TOOLS: &str = include_str!("../tools.tsv");
@@ -68,8 +68,11 @@ fn line(dir: &Path, processes: &HashMap<u32, Vec<u32>>) -> Option<String> {
     let mut line = format!("{name:<24} {engine:<11} {memory:>8}  {holder:<7} {page}");
     if human {
         let task = message(dir).map(|text| format!("{text}\n    ")).unwrap_or_default();
+        // Without an address the live page did not start.
+        let page = view::address(dir).map(|page| format!("{page}, then press Done there, or "));
         line += &format!(
-            "\n    waits for you: {task}{DASHBOARD}, then in a terminal: fox --session {name} return"
+            "\n    waits for you: {task}{}in a terminal: fox --session {name} return",
+            page.unwrap_or_default()
         );
     }
     Some(line)

@@ -13,7 +13,7 @@ test:
 	cargo fmt --check
 	cargo clippy --locked -- -D warnings
 	cargo audit --deny warnings
-	shellcheck -x -P SCRIPTDIR install.sh package.sh integration/fox.sh integration/scripts.sh integration/agents.sh integration/engines.sh
+	shellcheck -x -P SCRIPTDIR install.sh package.sh integration/fox.sh integration/scripts.sh integration/agents.sh integration/engines.sh integration/live.sh
 
 # Needs Chrome or Chromium, Firefox, the tools of tools.tsv on PATH, jq, and Go for the test site.
 integration: build
@@ -22,6 +22,7 @@ integration: build
 	bash integration/scripts.sh dist/fox dist/fixture
 	bash integration/agents.sh dist/fox dist/fixture
 	bash integration/engines.sh dist/fox dist/fixture
+	bash integration/live.sh dist/fox dist/fixture
 
 package: build
 	bash package.sh

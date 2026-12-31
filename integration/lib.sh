@@ -24,3 +24,5 @@ site=$!
 until_in sha256 "$work/fixture.log"
 url=$(sed -n 's/^url=\([^ ]*\).*/\1/p' "$work/fixture.log")
 want=$(sed -n 's/.*sha256=//p' "$work/fixture.log")
+# The secret address of the live page, the last one a file names.
+address_of() { grep -oE 'http://localhost:4848/[0-9a-f]{32}/' "$1" | tail -1; }

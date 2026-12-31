@@ -72,8 +72,8 @@ Never ask for a password or a code and never type one, because it would stay in 
 
 1. Open the page, then `fox handoff "<what to do>"` as a background command. It notifies the
    person and returns when they give the page back.
-2. Tell the person in your reply: work in http://localhost:4848, then run
-   `fox --session <name> return` in a terminal. That is theirs to run, never yours.
+2. Give the person the address it prints, `http://localhost:4848/<secret>/`, and say: work there,
+   then press Done. Never open the address and never give the page back yourself.
 3. Until then every command on that session is refused. That is the design, so wait, and do not
    look for a way around it.
 

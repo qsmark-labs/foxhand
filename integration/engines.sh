@@ -53,16 +53,14 @@ fails download "#attachment" "$work/a.pdf"
 is "what it cannot do is refused with the ones that can" "$(cat "$work/out")" \
   "fox: attached cannot download. These can: chrome, lightpanda"
 engine=$(cat "$data/default/engine.pid")
-f take >/dev/null
+f take >"$work/taken"
 viewer() { AGENT_BROWSER_SESSION=viewer agent-browser "$@"; }
-viewer open http://localhost:4848 >/dev/null 2>&1
-is "a human sees its page" "$(viewer eval "(async () => {
-  const {port} = (await (await fetch('/api/sessions')).json()).find((s) => s.session === 'default');
-  const socket = new WebSocket('/api/session/' + port + '/stream');
-  const frame = new Promise((done) => socket.onmessage = (m) => m.data.includes('frame') && done('frame'));
-  await new Promise((done, bad) => { socket.onopen = done; socket.onerror = () => bad(new Error('socket')); });
-  return await Promise.race([frame, new Promise((done) => setTimeout(() => done('nothing'), 8000))]);
-})()" 2>/dev/null)" '"frame"'
+viewer open "$(address_of "$work/taken")" >/dev/null 2>&1
+viewer wait 2000 >/dev/null 2>&1
+is "a human sees its page" "$(viewer eval "(() => {
+  const {data} = document.getElementById('screen').getContext('2d').getImageData(0, 0, 600, 300);
+  return new Set(new Uint32Array(data.buffer)).size > 1;
+})()" 2>/dev/null)" true
 viewer close >/dev/null 2>&1
 human_returns default
 f close >/dev/null

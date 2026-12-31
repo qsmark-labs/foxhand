@@ -3,7 +3,6 @@
 use std::ffi::OsString;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
-use std::net::TcpStream;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
@@ -16,21 +15,24 @@ use std::{env, fs, mem, thread};
 use serde_json::{Value, json};
 
 use crate::engine::{self, Ability, Engine};
-use crate::{Result, logins, split};
+use crate::{Result, logins, split, view};
 
 /// The variable with the policy file. Everything a session starts inherits it.
 const MARK: &str = "AGENT_BROWSER_ACTION_POLICY";
 const ALLOW: &str = r#"{"default":"allow"}"#;
 /// Reading is refused too, because the page may hold a password the human types. `take` needs `url`.
 const LOCK: &str = r#"{"default":"deny","allow":["url"]}"#;
+/// While one button of the live page works.
+const BUTTON: &str =
+    r#"{"default":"deny","allow":["url","navigate","back","forward","reload","tab_switch","tab_list"]}"#;
+/// While the live page asks whether the human tapped a text field.
+const QUESTION: &str = r#"{"default":"deny","allow":["evaluate"]}"#;
 /// Ends a stopped handoff: the page is closed before anybody can read it.
 const CLOSING: &str = r#"{"default":"deny","allow":["close"]}"#;
 /// `return` keeps the login before the agent may go on.
 const SAVING: &str = r#"{"default":"deny","allow":["state_save","url"]}"#;
 /// Chromium downloads a PDF instead of showing it in the tab.
 const PREFERENCES: &str = r#"{"plugins":{"always_open_pdf_externally":true}}"#;
-pub const DASHBOARD: &str = "http://localhost:4848";
-const DASHBOARD_PORT: &str = ":4848";
 /// Commands that work on the open page. Without one agent-browser would start an empty browser.
 const NEEDS_PAGE: [&str; 39] = [
     "back",
@@ -86,6 +88,9 @@ const PICKERS: [&str; 7] = ["color", "date", "datetime-local", "month", "range",
 const BEFORE: &str = "before.json";
 /// Held while a browser starts or its folder is removed.
 const START_LOCK: &str = "start.lock";
+/// Held by whoever changes the lock of a takeover, so that Done, `return` and a time limit do not mix.
+/// It is taken before `START_LOCK`, never after.
+const TURN_LOCK: &str = "turn.lock";
 /// Held as long as a script uses the session.
 const SCRIPT_LOCK: &str = "script.lock";
 /// Names the folder with the socket of the daemon.
@@ -96,8 +101,6 @@ const MESSAGE: &str = "message";
 const PATIENCE: Duration = Duration::from_secs(2);
 /// A browser that was told to close is gone within this time.
 const CLOSE_TIME: Duration = Duration::from_secs(15);
-/// The live page shows a session within this time.
-const LIVE_TIME: Duration = Duration::from_secs(10);
 /// A notification is sent within this time.
 const NOTIFY_TIME: Duration = Duration::from_secs(30);
 /// Set by Ctrl-C while a script runs, and when nobody reads its output any more. The script then ends and cleans up.
@@ -439,14 +442,11 @@ impl Session {
     }
 
     fn unlock(&self) -> Result<()> {
+        // Only a locked page answers, so this comes before the lock opens.
+        let was_shown = view::is_shown(&self.dir);
         self.set_policy(ALLOW)?;
         remove(&self.dir.join(MESSAGE))?;
-        {
-            let _held = hold(self.root(), "live.lock")?;
-            if !any_locked(self.root())? {
-                self.call(self.browser(), &["dashboard", "stop"], "")?;
-            }
-        }
+        view::hide(&self.dir, was_shown)?;
         settle(&self.dir)
     }
 
@@ -489,7 +489,7 @@ impl Session {
         // A batch hides its commands, and the live page of every session is open to any browser.
         let reaches = closes_all(words)
             || commands.iter().any(|word| matches!(*word, "batch" | "dashboard"))
-            || words.iter().any(|word| word.contains(DASHBOARD_PORT));
+            || words.iter().any(|word| word.contains(view::PORT));
         if reaches && any_locked(self.root())? {
             return Err("a human has control of a session".to_owned());
         }
@@ -530,48 +530,69 @@ impl Session {
         if running(&self.dir).is_none() {
             self.run(&["open", "about:blank"])?;
         }
+        let _turn = claim(&self.dir, TURN_LOCK, true)?;
         self.set_policy(LOCK)?;
         // Commands of one session run in order, so this returns once the agent's last action is done.
         self.call(self.browser(), &["get", "url"], "")
-            .and_then(|_| {
-                let _held = hold(self.root(), "live.lock")?;
-                self.call(self.browser(), &["dashboard", "start"], "")
-            })
-            // Another program on the port must not get what the human types.
-            .and_then(|_| {
-                let what =
-                    format!("the live page is not on {DASHBOARD}, another program uses it: showing it");
-                wait_until(LIVE_TIME, || is_live(&self.name).unwrap_or(false), &what)
-            })
+            .and_then(|_| view::show(&self.dir))
             .map_err(|e| format!("session '{}' is locked, but {e}", self.name))?;
-        say(&format!("You have control of session '{}': {DASHBOARD}", self.name));
-        say(&format!("Give it back in a terminal with: fox --session {} return", self.name));
+        say(&format!("You have control of session '{}': {}", self.name, self.live_page()));
+        say(&format!("Give it back there with Done, or in a terminal: fox --session {} return", self.name));
         Ok(())
+    }
+
+    fn live_page(&self) -> String {
+        view::address(&self.dir).unwrap_or_default()
+    }
+
+    /// Runs what the human asked for on the live page.
+    pub fn act(&self, words: &[&str]) -> Result<String> {
+        self.let_through(BUTTON, words)
+    }
+
+    /// Runs one fixed question of the live page about the open page.
+    pub fn ask(&self, script: &str) -> Result<String> {
+        self.let_through(QUESTION, &["eval", script])
+    }
+
+    /// One command through the lock.
+    fn let_through(&self, policy: &str, words: &[&str]) -> Result<String> {
+        let _turn = claim(&self.dir, TURN_LOCK, true)?;
+        let _starting = claim(&self.dir, START_LOCK, true)?;
+        // Without a browser agent-browser would start an empty one.
+        if !self.is_locked()? || !self.is_open() || engine::is_dead(&self.dir) {
+            return Err("the browser is gone".to_owned());
+        }
+        self.set_policy(policy)?;
+        let done = self.call(self.browser(), words, "");
+        self.set_policy(LOCK)?;
+        done
     }
 
     /// For scripts: blocks until a human runs `fox return`. Without a limit that may take forever.
     pub fn handoff(&self, message: &str, limit: Option<Duration>) -> Result<()> {
         self.refuse_locked()?;
-        if let Err(error) = self.take() {
+        let file = self.dir.join(MESSAGE);
+        if let Err(error) = self.take().and_then(|()| fs::write(&file, message).map_err(at(&file))) {
             if self.is_locked()? {
                 self.unlock()?;
             }
             return Err(error);
         }
-        let file = self.dir.join(MESSAGE);
-        fs::write(&file, message).map_err(at(&file))?;
         say(message);
-        let task = format!("{DASHBOARD}\nThen run in a terminal: fox --session {} return", self.name);
+        let task = format!("{}\nPress Done there when you are ready", self.live_page());
         if let Err(error) = notify(message, &task) {
             eprintln!("fox: nobody was notified: {error}");
         }
         let start = Instant::now();
         while self.is_locked()? {
-            // The human gave the page back in time, and `return` still saves the login.
-            let is_saving = fs::read_to_string(self.policy()).is_ok_and(|text| text == SAVING);
-            let grace = if is_saving { NOTIFY_TIME } else { Duration::ZERO };
-            let is_late = limit.is_some_and(|limit| start.elapsed() > limit + grace);
+            let is_late = limit.is_some_and(|limit| start.elapsed() > limit);
             if is_late || STOPPED.load(Ordering::Relaxed) {
+                // The human may just give the page back, and that counts.
+                let _turn = claim(&self.dir, TURN_LOCK, true)?;
+                if !self.is_locked()? {
+                    break;
+                }
                 self.set_policy(CLOSING)?;
                 self.close()?;
                 self.unlock()?;
@@ -607,10 +628,16 @@ impl Session {
         locked(&self.dir).map_err(at(&self.policy()))
     }
 
-    pub fn give_back(&self) -> Result<()> {
-        only_human()?;
+    /// Lets the agent go on and tells what was kept.
+    pub fn give_back(&self) -> Result<String> {
+        let nobody = || format!("nobody took session '{}'", self.name);
         if !self.is_locked()? {
-            return Err(format!("nobody took session '{}'", self.name));
+            return Err(nobody());
+        }
+        let _turn = claim(&self.dir, TURN_LOCK, true)?;
+        if !self.is_locked()? {
+            settle(&self.dir)?;
+            return Err(nobody());
         }
         self.set_policy(SAVING)?;
         let kept = if running(&self.dir).is_some() {
@@ -619,12 +646,12 @@ impl Session {
             Err("the browser is gone".to_owned())
         };
         self.unlock()?;
-        say(&format!("The agent has control of session '{}'.", self.name));
-        let sites = kept.map_err(|e| format!("the login is not kept for later: {e}"))?;
-        if !sites.is_empty() {
-            say(&format!("Kept for all sessions: {}", sites.join(", ")));
+        let done = format!("The agent has control of session '{}'.", self.name);
+        match kept {
+            Ok(sites) if sites.is_empty() => Ok(done),
+            Ok(sites) => Ok(format!("{done}\nKept for all sessions: {}", sites.join(", "))),
+            Err(e) => Err(format!("{done}\nBut the login is not kept for later: {e}")),
         }
-        Ok(())
     }
 }
 
@@ -714,21 +741,6 @@ fn notify(message: &str, task: &str) -> Result<()> {
         Ok(status) => Err(format!("{name} ended with {status}")),
         Err(e) => Err(format!("{name}: {e}")),
     }
-}
-
-/// Whether the live page shows this session.
-fn is_live(name: &str) -> io::Result<bool> {
-    let mut stream = TcpStream::connect(DASHBOARD.trim_start_matches("http://"))?;
-    stream.set_read_timeout(Some(PATIENCE))?;
-    write!(
-        stream,
-        "GET /api/sessions HTTP/1.1\r\nHost: localhost:4848\r\nOrigin: {DASHBOARD}\r\nConnection: close\r\n\r\n"
-    )?;
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer)?;
-    let list = answer.split_once("\r\n\r\n").map_or("", |(_, body)| body);
-    let list: Value = serde_json::from_str(list).unwrap_or_default();
-    Ok(list.as_array().is_some_and(|list| list.iter().any(|entry| entry["session"] == name)))
 }
 
 /// Where fox looks for its tools: first in the folder that `install.sh` fills, next to `bin`.
@@ -845,7 +857,7 @@ pub fn running(dir: &Path) -> Option<u32> {
     is_daemon(pid).then_some(pid)
 }
 
-fn daemon_file(dir: &Path, kind: &str) -> PathBuf {
+pub fn daemon_file(dir: &Path, kind: &str) -> PathBuf {
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
     socket_dir(dir).join(format!("{name}.{kind}"))
 }
@@ -1066,6 +1078,6 @@ fn policy(dir: &Path) -> PathBuf {
     dir.join("policy.json")
 }
 
-fn any_locked(root: &Path) -> Result<bool> {
+pub fn any_locked(root: &Path) -> Result<bool> {
     Ok(sessions(root)?.iter().any(|dir| locked(dir).unwrap_or(false)))
 }
