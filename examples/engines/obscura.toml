@@ -1,0 +1,5 @@
+# https://github.com/h4ckf0r0day/obscura, about 50 MB. Tried with 0.2.9.
+# Add "--allow-private-network" to the args for sites on your own network.
+driver = "cdp"
+program = "obscura"
+args = ["serve", "--port", "{port}"]

@@ -30,7 +30,7 @@ jobs:
       - run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy --target "$target"
           rustup default stable
-      # The runner has Chrome. The rest comes with the versions fox is tested with.
+      # The runner has Chrome and Firefox. The rest comes with the versions fox is tested with.
       - name: Install the pinned tools
         run: |
           mkdir -p "$RUNNER_TEMP/tools"

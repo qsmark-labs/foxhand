@@ -3,7 +3,7 @@
 FOX is a small Rust command over the stock agent-browser binary, see
 [ADR-0005](principles/decisions/0005-rust-on-agent-browser.md). [README.md](README.md) is the product contract.
 
-1. Read `README.md`, then `src/`: `main.rs` (command line), `session.rs` (lock, engine, commands), `logins.rs` (shared login), `script.rs` (`fox run`), `report.rs` (`fox status`, `fox doctor`).
+1. Read `README.md`, then `src/`: `main.rs` (command line), `session.rs` (lock, engine, commands), `logins.rs` (shared login), `engine.rs` (the browsers and their files), `script.rs` (`fox run`), `trial.rs` (`fox doctor <engine>`), `report.rs` (`fox status`, `fox doctor`).
 2. Use `principles/glossary.md` for domain names, and the numbered principle a change touches.
 3. Read `output/status.md` for what is done and `output/selection.md` for what was measured.
 

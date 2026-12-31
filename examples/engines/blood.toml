@@ -1,0 +1,4 @@
+# https://github.com/context-dot-dev/blood-browser, about 110 MB. Tried with 0.1.3.
+driver = "cdp"
+program = "blood-browser"
+args = ["serve", "--cdp", "--port", "{port}"]

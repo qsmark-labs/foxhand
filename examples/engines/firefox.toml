@@ -1,0 +1,3 @@
+# Mozilla Firefox, about 580 MB. Another engine for a site that does not work in Chrome.
+# A PDF that opens in the tab cannot be saved.
+driver = "firefox"

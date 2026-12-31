@@ -1,0 +1,3 @@
+# Any browser made from Chromium, here Brave. Not tried by the project: run fox doctor brave.
+driver = "chrome"
+program = "brave"

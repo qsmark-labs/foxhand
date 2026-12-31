@@ -13,6 +13,7 @@ use rhai::{
     Scope,
 };
 
+use crate::engine::Ability;
 use crate::session::{STOPPED, Session, at, say};
 use crate::{Result, minutes};
 
@@ -276,8 +277,8 @@ pub fn download(session: &Session, button: &str, file: &Path) -> Result<()> {
     fs::create_dir_all(folder).map_err(at(folder))?;
     fs::DirBuilder::new().mode(0o700).create(&partial).map_err(at(&partial))?;
     let new = partial.join("file");
+    let is_pdf = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
     let saved = session.perform(&["download", button, &new.to_string_lossy()]).and_then(|_| {
-        let is_pdf = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
         let mut start = Vec::new();
         fs::File::open(&new).and_then(|new| new.take(5).read_to_end(&mut start)).map_err(at(&new))?;
         if is_pdf && start != b"%PDF-" {
@@ -286,10 +287,15 @@ pub fn download(session: &Session, button: &str, file: &Path) -> Result<()> {
         fs::rename(&new, &file).map_err(at(&file))
     });
     let removed = fs::remove_dir_all(&partial).map_err(at(&partial));
-    saved.map_err(|error| match session.perform(&["get", "url"]) {
-        Ok(url) if error.contains("timed out") => format!("no file came in time, the page is now {url}"),
-        _ => error,
-    })?;
+    saved
+        .map_err(|error| match session.perform(&["get", "url"]) {
+            Ok(url) if error.contains("timed out") => format!("no file came in time, the page is now {url}"),
+            _ => error,
+        })
+        .map_err(|error| match session.engine.need(Ability::Pdf) {
+            Err(reason) if is_pdf && session.engine.can(Ability::Download) => format!("{error}\n{reason}"),
+            _ => error,
+        })?;
     removed
 }
 

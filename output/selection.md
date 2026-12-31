@@ -46,6 +46,19 @@ Stock agent-browser times out on a PDF that opens in the tab. The fix is a prefe
 
 ## Engines
 
+Measured on 2026-12-31 with `fox doctor <engine>` through agent-browser 0.45.1. Blood ran in bwrap without the home directory.
+
+| | Chromium 159 | Lightpanda 1.0.11 | Firefox 162 | Obscura 0.2.9, `cdp` | Blood 0.1.3, `cdp` |
+|---|---|---|---|---|---|
+| Opens, types, clicks | PASS | PASS | PASS | PASS | PASS |
+| Login moves to a new browser | PASS | PASS | PASS | PASS | PASS |
+| Attachment download | PASS | PASS | PASS | UNSUPPORTED | UNSUPPORTED |
+| Inline PDF download | PASS | FAIL | FAIL | UNSUPPORTED | UNSUPPORTED |
+| Draws the page | PASS | FAIL | PASS | PASS | PASS |
+| Fixture page | 439 MB | 43 MB | 578 MB | not repeated | not repeated |
+
+The first measurement:
+
 Measured on 2026-12-26 through agent-browser 0.45.1, one run each. Memory is the PSS of all browser processes; the agent-browser daemon adds 9 to 28 MB. Blood ran in bwrap without the home directory, with `--cdp`.
 
 | | Chromium 159 | Lightpanda 1.0.11 | Obscura 0.2.9 | Blood 0.1.3 |

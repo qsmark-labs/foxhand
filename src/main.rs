@@ -1,9 +1,11 @@
 //! `fox` runs agent-browser with a kept login, direct PDF downloads and a lock for human takeover.
 
+mod engine;
 mod logins;
 mod report;
 mod script;
 mod session;
+mod trial;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -29,7 +31,7 @@ const OWNED: [&str; 13] = [
     "-p",
 ];
 const USAGE: &str = "\
-fox [--session <name>] [--engine chrome|lightpanda] [--input-mode human|smooth|instant] <agent-browser command>
+fox [--session <name>] [--engine <name>] [--input-mode human|smooth|instant] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
 fox [--session <name>] return    give the page back to the agent, only from a terminal
 fox [--session <name>] handoff <message> [minutes]    notify a human, take, and wait for the return
@@ -38,6 +40,7 @@ fox [--session <name>] run <script.rhai> [argument]...    run a script and close
 fox status    show every open browser and what waits for a human
 fox forget <site>    remove the kept login of a site, only from a terminal
 fox doctor    check that everything fox needs is here and works
+fox doctor <engine>    find out what a browser can do
 fox --version
 Commands of the browser: ~/.local/lib/fox/agent-browser --help, and for one of them: fox open --help";
 
@@ -126,6 +129,7 @@ fn run() -> Result<()> {
     match words[..] {
         ["status"] => return report::status(&root),
         ["doctor"] => return report::doctor(&root),
+        ["doctor", engine] => return trial::run(&root, engine),
         ["forget", site] => {
             only_human()?;
             say(&format!("Forgotten: {}", logins::forget(&root, site)?.join(", ")));

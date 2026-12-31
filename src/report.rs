@@ -9,6 +9,7 @@ use std::thread;
 use std::time::Instant;
 
 use crate::Result;
+use crate::engine::{Engine, PID, names};
 use crate::logins;
 use crate::session::{
     DASHBOARD, Session, address, engine_of, has_script, locked, message, running, say, sessions, tool_path,
@@ -50,9 +51,12 @@ fn line(dir: &Path, processes: &HashMap<u32, Vec<u32>>) -> Option<String> {
         (_, true) => "script",
         _ => "agent",
     };
+    // An engine that fox started itself is not below the daemon.
+    let own = fs::read_to_string(dir.join(PID)).ok().and_then(|pid| pid.parse().ok());
+    let own = own.map_or(0, |pid| memory(pid, processes));
     let (memory, page) = match daemon {
         Some(pid) => (
-            format!("{} MB", memory(pid, processes) / 1024),
+            format!("{} MB", (memory(pid, processes) + own) / 1024),
             address(dir)
                 .ok()
                 .flatten()
@@ -60,7 +64,7 @@ fn line(dir: &Path, processes: &HashMap<u32, Vec<u32>>) -> Option<String> {
         ),
         None => ("-".to_owned(), "no browser".to_owned()),
     };
-    let engine = engine_of(dir).unwrap_or("-".to_owned());
+    let engine = engine_of(dir).map_or("-".to_owned(), |engine| engine.name);
     let mut line = format!("{name:<24} {engine:<11} {memory:>8}  {holder:<7} {page}");
     if human {
         let task = message(dir).map(|text| format!("{text}\n    ")).unwrap_or_default();
@@ -114,8 +118,8 @@ pub fn doctor(root: &Path) -> Result<()> {
         let flag = cells.next().unwrap_or("");
         check(name, has_version(name, version, flag));
     }
-    for engine in ["chrome", "lightpanda"] {
-        check(&format!("{engine} opens a page"), opens(root, engine));
+    for engine in names()? {
+        check(&format!("{engine} opens a page"), opens(root, &engine));
     }
     check(
         "kept logins",
@@ -140,7 +144,7 @@ fn has_version(name: &str, version: &str, flag: &str) -> Result<String> {
 }
 
 fn opens(root: &Path, engine: &str) -> Result<String> {
-    let session = Session::open(root, format!("doctor-{engine}"), Some(engine.to_owned()), None)?;
+    let session = Session::trial(root, Engine::load(engine)?)?;
     let start = Instant::now();
     let title = session.perform(&["open", "data:text/html,<title>fox</title>"]);
     let title = title.and_then(|_| session.perform(&["get", "title"]));

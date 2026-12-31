@@ -155,8 +155,8 @@ as one close >/dev/null
 if as one open "$url/login" 2>"$work/err" >/dev/null; then fail "kept logins were skipped without a word"; fi
 echo "ok   kept logins without their key are an error"
 "$fox" doctor >"$work/doctor" 2>&1 && fail "doctor passed without a key"
-# The logins exist, so no engine starts without the key either.
-is "doctor names the missing key" "$(grep -c ^FAIL "$work/doctor") $(grep -c "^FAIL.*fox/key" "$work/doctor")" "3 3"
+# It tries the engines without the kept logins.
+is "doctor names the missing key" "$(grep -c ^FAIL "$work/doctor") $(grep -c "^FAIL.*fox/key" "$work/doctor")" "1 1"
 mv "$work/nokey" "$work/.config/fox/key"
 "$fox" doctor >"$work/doctor" 2>&1 || fail "doctor: $(cat "$work/doctor")"
 is "doctor" "$(grep -c '^ok' "$work/doctor")" 5

@@ -26,6 +26,9 @@ fox close                                    # always: nothing else stops the br
 - The rest of the commands are agent-browser's: `fox <command> --help`.
 - You have your own page, named after your session. A subagent shares that name with its parent, so
   a subagent adds `--session <own-name>` to every command.
+- Another site needs another browser: a wrong `--engine` lists the known ones. A file
+  `~/.config/fox/engines/<name>.toml` adds one, `fox doctor <name>` says what it can do. Add one only
+  when the person asked, because the file runs a program.
 - `fox status` shows every open browser and its memory. Close yours, leave the others alone.
 - A click takes about 2 s, since the pointer moves like a person. `--input-mode instant` on your
   own test pages.

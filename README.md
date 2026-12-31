@@ -47,6 +47,7 @@ fox take                              # the agent is locked out, a human works i
 fox return                            # from a terminal: the agent continues in the same page
 fox handoff "Sign in, please" 30      # notify a human, take, wait up to 30 minutes for the return
 fox --engine lightpanda open <url>    # a light engine, until the next close or --engine
+fox doctor firefox                    # find out what a browser can do
 fox status                            # every open browser, its memory, and what waits for a human
 fox forget example.com                # from a terminal: remove the kept login of a site
 fox close                             # stops the browser; nothing stops it by itself
@@ -61,7 +62,29 @@ fox close                             # stops the browser; nothing stops it by i
 The agent picks one with `--engine`, also inside a script. The login moves along, the open page does not.
 
 - `chrome` (default) does everything at about 300 to 500 MB.
-- `lightpanda` reads, fills forms and downloads attachments at 27 to 66 MB. It fails on a PDF that opens in the tab and cannot be taken over. fox turns its telemetry off.
+- `lightpanda` is the light worker for reading and scraping. It reads, fills forms and downloads attachments at 27 to 66 MB. It fails on a PDF that opens in the tab and cannot be taken over. fox turns its telemetry off.
+
+**A file adds any other browser**, without a change of fox: `~/.config/fox/engines/<name>.toml`. After that `--engine <name>` and `open(url, "<name>")` know it. These are ready in [examples/engines](examples/engines):
+
+| File | Login | Download | PDF in the tab | Takeover | Memory |
+|---|---|---|---|---|---|
+| [firefox.toml](examples/engines/firefox.toml) | yes | yes | no | yes | 580 MB |
+| [blood.toml](examples/engines/blood.toml) | yes | no | no | yes | 110 MB |
+| [obscura.toml](examples/engines/obscura.toml) | yes | no | no | yes | 50 MB |
+| [brave.toml](examples/engines/brave.toml), and any other browser made from Chromium | like Chrome, not tried | | | | |
+
+```toml
+driver = "cdp"                                   # chrome, firefox, lightpanda or cdp
+program = "blood-browser"                        # on PATH, or a full path
+args = ["serve", "--cdp", "--port", "{port}"]    # only for cdp; {profile} is an empty folder of the session
+can = ["login", "takeover"]                      # login, download, pdf, takeover; without it what the driver usually does
+```
+
+- `cdp` is for every browser that speaks the Chrome DevTools Protocol on a port. fox starts it and ends it with the session. agent-browser cannot download through it.
+- `fox doctor <name>` tries the browser on a small local site and says what to write into `can`.
+- A command an engine cannot do is refused at once and names the engines that can. Only a PDF in the tab shows itself after the wait for the file.
+- `fox doctor` never gives a browser your kept logins. `--engine <name>` does, so try a new one with `fox doctor` first.
+- You install these browsers yourself. A file runs a program as you, so use only files you trust.
 
 ### Sessions
 
@@ -97,7 +120,7 @@ catch (error) { page.handoff(`Sign in, please: ${error}`, 30); }
 
 | Call | Does |
 |---|---|
-| `open(url)`, `open(url, engine)` | opens the page, on `"chrome"` or `"lightpanda"` |
+| `open(url)`, `open(url, engine)` | opens the page, on `"chrome"`, `"lightpanda"` or an engine with a file |
 | `page.click(selector)`, `page.fill(selector, text)`, `page.press(key)` | act |
 | `page.wait(selector)`, `page.wait(milliseconds)` | wait |
 | `page.title()`, `page.url()`, `page.text(selector)`, `page.value(selector)`, `page.snapshot()` | return text |

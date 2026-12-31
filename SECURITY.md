@@ -14,4 +14,5 @@ Report a vulnerability in private through **Security → Report a vulnerability*
 - **Against programs of the same user.** An agent with a shell is one of them. It can read the key, call agent-browser directly, or give a page back through a pretended terminal. Run an agent you do not trust as another user or in a container.
 - **The live page has no password.** `http://localhost:4848` is open for every user of the machine while a human has a page. Do not take over on a machine you share.
 - **An open browser** keeps its profile and the logins it started with as readable files, for your user only, until it closes.
+- **An open browser listens on a port without a password**, on this machine only. Every user of the machine who finds the port can read its pages and logins. Do not use kept logins on a machine you share.
 - **Prompt injection.** Text on a page can still try to give orders to an agent.

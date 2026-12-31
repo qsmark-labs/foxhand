@@ -5,11 +5,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 name=fox-linux-x64
 rm -rf "dist/$name"
-mkdir -p "dist/$name/skill" "dist/$name/examples"
+mkdir -p "dist/$name/skill" "dist/$name/examples/engines"
 install -m755 dist/fox install.sh "dist/$name"
 install -m644 tools.tsv README.md SECURITY.md LICENSE "dist/$name"
 install -m644 skill/SKILL.md "dist/$name/skill"
 install -m755 examples/papers.rhai "dist/$name/examples"
+install -m644 examples/engines/*.toml "dist/$name/examples/engines"
 
 cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-musl |
   jq -r '.packages[] | select(.source) | [.name, .version, .license // "-", .repository // "-", .manifest_path] | @tsv' |
