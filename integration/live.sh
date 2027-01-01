@@ -6,9 +6,7 @@ cleanup() {
   human_returns second || true
   "$fox" close --all >/dev/null 2>&1 || true
   viewer close >/dev/null 2>&1 || true
-  kill "$site" 2>/dev/null || true
-  wait || true
-  rm -rf "$work"
+  finish
 }
 trap cleanup EXIT
 f() { timeout 60 "$fox" "$@"; }
@@ -116,8 +114,7 @@ viewer click '#done' >/dev/null
 timeout 20 bash -c 'until AGENT_BROWSER_SESSION=viewer agent-browser get text "#over" 2>/dev/null | grep -q "The agent has control"; do sleep 0.2; done' || fail "Done says nothing: $(viewer get text '#over')"
 echo "ok   Done gives the page back"
 is "the agent goes on in the same page" "$(f get url)" "$url/form"
-timeout 5 bash -c 'while curl -s http://localhost:4848 >/dev/null; do sleep 0.1; done' || fail "the live page is still served"
-echo "ok   the port is free again"
+is_free "the port is free again"
 is "nothing of fox runs on" "$(pgrep -fc 'fox serve-live-pages' || true)" 0
 
 # A script waits for the button.
@@ -130,5 +127,4 @@ is "the human reads what to do" "$(curl -s "$page" | grep -c 'Press the button</
 is "Done answers" "$(curl -s -X POST "${page}return" | head -1)" "The agent has control of session 'wait'."
 wait "$run" || fail "the script did not go on: $(cat "$work/out")"
 is "a script goes on after Done" "$(tail -1 "$work/out")" "went on in $url/form"
-timeout 5 bash -c 'while curl -s http://localhost:4848 >/dev/null; do sleep 0.1; done' || fail "the live page runs on after the last Done"
-echo "ok   the live page ends after the last Done"
+is_free "the live page ends after the last Done"

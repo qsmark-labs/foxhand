@@ -4,14 +4,14 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use chacha20poly1305::aead::{Aead, Generate, KeyInit};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use serde_json::{Value, json};
 
-use crate::session::{at, hold};
+use crate::session::{at, hold, private_folder};
 use crate::{Result, folder_of};
 
 const NONCE: usize = 24;
@@ -36,12 +36,12 @@ fn make_key() -> Result<()> {
         return Ok(());
     }
     let folder = file.parent().unwrap_or(&file);
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(at(folder))?;
+    private_folder(folder)?;
     write(&file, &Key::generate())
 }
 
 /// Writes the whole file or nothing, readable for this user only.
-fn write(file: &Path, bytes: &[u8]) -> Result<()> {
+pub fn write(file: &Path, bytes: &[u8]) -> Result<()> {
     let new = file.with_extension("new");
     fs::OpenOptions::new()
         .write(true)
@@ -71,6 +71,10 @@ pub fn load(root: &Path) -> Result<Option<Vec<u8>>> {
     })
 }
 
+fn kept(root: &Path) -> Result<Value> {
+    load(root)?.map_or(Ok(json!({})), |text| parse(&text))
+}
+
 fn save(root: &Path, logins: &Value) -> Result<()> {
     make_key()?;
     let nonce = XNonce::generate();
@@ -85,7 +89,7 @@ pub fn add(root: &Path, start: Option<&[u8]>, now: &[u8], url: &str) -> Result<V
     let _held = hold(root, "logins.lock")?;
     let start = start.map_or(Ok(json!({})), parse)?;
     let now = parse(now)?;
-    let mut kept = load(root)?.map_or(Ok(json!({})), |text| parse(&text))?;
+    let mut kept = kept(root)?;
     let mut changed = BTreeSet::new();
     for (list, names) in LISTS {
         let (old, new) = (entries(&start, list), entries(&now, list));
@@ -121,7 +125,7 @@ pub fn forget(root: &Path, name: &str) -> Result<Vec<String>> {
         return Err("no login is kept".to_owned());
     }
     let _held = hold(root, "logins.lock")?;
-    let mut kept = load(root)?.map_or(Ok(json!({})), |text| parse(&text))?;
+    let mut kept = kept(root)?;
     let name = if name.contains("://") { host(name) } else { name.trim_matches('.') };
     let mut gone = BTreeSet::new();
     for (list, _) in LISTS {
@@ -141,7 +145,7 @@ pub fn forget(root: &Path, name: &str) -> Result<Vec<String>> {
 
 /// The sites something is kept for.
 pub fn sites(root: &Path) -> Result<Vec<String>> {
-    let kept = load(root)?.map_or(Ok(json!({})), |text| parse(&text))?;
+    let kept = kept(root)?;
     let all: BTreeSet<_> =
         LISTS.iter().flat_map(|(list, _)| entries(&kept, list)).map(|e| site(e).to_owned()).collect();
     Ok(all.into_iter().collect())

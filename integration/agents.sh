@@ -4,9 +4,7 @@ source "$(dirname "$0")/lib.sh"
 data=$work/.local/share/fox
 cleanup() {
   for agent in one two three four five; do human_returns "agent-$agent" || true; as "$agent" close >/dev/null 2>&1 || true; done
-  kill "$site" ${run:+"$run"} 2>/dev/null || true
-  wait || true
-  rm -rf "$work"
+  finish
 }
 trap cleanup EXIT
 # The session name comes from the id that Claude Code gives to its commands.

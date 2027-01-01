@@ -4,19 +4,20 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use std::{env, fs, thread};
+use std::{env, fs, mem, thread};
 
 use chacha20poly1305::Key;
 use chacha20poly1305::aead::Generate;
 
-use crate::Result;
-use crate::session::{Session, any_locked, at, daemon_file, hold, locked, message, sessions, wait_until};
+use crate::session::{
+    Session, any_locked, daemon_file, has_ended, hold, locked, message, remove, sessions, wait_until,
+};
+use crate::{Result, logins};
 
 /// The hidden command that serves the live pages of all sessions.
 pub const COMMAND: &str = "serve-live-pages";
@@ -61,23 +62,14 @@ pub fn show(dir: &Path) -> Result<()> {
     let _held = hold(root, LIVE_LOCK)?;
     if key(dir).is_none() {
         let key: String = Key::generate()[..16].iter().map(|byte| format!("{byte:02x}")).collect();
-        let file = dir.join(KEY);
-        fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&file)
-            .and_then(|mut target| target.write_all(key.as_bytes()))
-            .map_err(at(&file))?;
+        logins::write(&dir.join(KEY), key.as_bytes())?;
     }
     if is_shown(dir) {
         return Ok(());
     }
     if TcpStream::connect(LISTEN).is_ok() {
         // It must not get what the human types, and it has seen the secret.
-        let file = dir.join(KEY);
-        fs::remove_file(&file).map_err(at(&file))?;
+        remove(&dir.join(KEY))?;
         return Err(format!("another program uses port {}. Stop it and take the page again", LISTEN.1));
     }
     let exe = env::current_exe().map_err(|e| e.to_string())?;
@@ -91,16 +83,13 @@ pub fn show(dir: &Path) -> Result<()> {
         .process_group(0)
         .spawn()
         .map_err(|e| format!("the live page did not start: {e}"))?;
-    wait_until(START_TIME, || is_shown(dir) || !matches!(server.try_wait(), Ok(None)), "the live page")?;
+    wait_until(START_TIME, || is_shown(dir) || has_ended(&mut server), "the live page")?;
     if is_shown(dir) { Ok(()) } else { Err("the live page did not start".to_owned()) }
 }
 
 /// Takes the page away from the human, and waits for the end of the server when it was the last one.
 pub fn hide(dir: &Path, was_shown: bool) -> Result<()> {
-    let file = dir.join(KEY);
-    if file.exists() {
-        fs::remove_file(&file).map_err(at(&file))?;
-    }
+    remove(&dir.join(KEY))?;
     let root = dir.parent().unwrap_or(dir);
     if was_shown && !IS_SERVER.load(Ordering::Relaxed) && !any_locked(root)? {
         // Another takeover may still use the server.
@@ -127,42 +116,49 @@ pub fn is_shown(dir: &Path) -> bool {
 pub fn serve(root: &Path) -> Result<()> {
     IS_SERVER.store(true, Ordering::Relaxed);
     let listener = TcpListener::bind(LISTEN).map_err(|e| e.to_string())?;
-    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let mut looked = Instant::now();
-    let mut needed = looked;
+    let folder = root.to_owned();
+    thread::spawn(move || accept(&listener, &folder));
+    let mut needed = Instant::now();
     loop {
-        match listener.accept() {
-            Ok(_) if ANSWERING.load(Ordering::Relaxed) >= MOST_ANSWERS => {}
-            Ok((stream, _)) => {
-                ANSWERING.fetch_add(1, Ordering::Relaxed);
-                let root = root.to_owned();
-                thread::spawn(move || {
-                    let _ = answer(stream, &root);
-                    ANSWERING.fetch_sub(1, Ordering::Relaxed);
-                });
-            }
-            Err(_) => thread::sleep(Duration::from_millis(10)),
-        }
-        if looked.elapsed() > LOOK {
-            looked = Instant::now();
-            if any_locked(root)? {
-                needed = looked;
-            } else if needed.elapsed() > GRACE {
-                // A takeover holds the lock while it asks this server, so the server never waits for it.
-                let held = fs::File::create(root.join(LIVE_LOCK)).map_err(|e| e.to_string())?;
-                if held.try_lock().is_ok() && !any_locked(root)? {
-                    drop(listener);
-                    return Ok(());
-                }
+        thread::sleep(LOOK);
+        if any_locked(root)? {
+            needed = Instant::now();
+        } else if needed.elapsed() > GRACE {
+            // A takeover holds the lock while it asks this server, so the server never waits for it.
+            let held = fs::File::create(root.join(LIVE_LOCK)).map_err(|e| e.to_string())?;
+            if held.try_lock().is_ok() && !any_locked(root)? {
+                // The lock opens only with the end of the process, when the port is free too.
+                mem::forget(held);
+                return Ok(());
             }
         }
+    }
+}
+
+fn accept(listener: &TcpListener, root: &Path) {
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else {
+            // Such as too many open files, which would fail again at once.
+            thread::sleep(LOOK);
+            continue;
+        };
+        if ANSWERING.load(Ordering::Relaxed) >= MOST_ANSWERS {
+            continue;
+        }
+        ANSWERING.fetch_add(1, Ordering::Relaxed);
+        let root = root.to_owned();
+        thread::spawn(move || {
+            let _ = answer(stream, &root);
+            ANSWERING.fetch_sub(1, Ordering::Relaxed);
+        });
     }
 }
 
 struct Request {
     method: String,
     path: String,
-    headers: Vec<(String, String)>,
+    /// Of a WebSocket, empty otherwise.
+    key: String,
     body: String,
 }
 
@@ -190,23 +186,18 @@ impl Request {
         let head = String::from_utf8_lossy(&bytes[..end]).into_owned();
         let mut lines = head.split("\r\n");
         let mut first = lines.next().unwrap_or("").split(' ').map(str::to_owned);
-        let headers = lines.filter_map(|line| line.split_once(':'));
+        let mut headers = lines.filter_map(|line| line.split_once(':'));
+        let key = headers.find(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-key"));
         Ok(Self {
             method: first.next().unwrap_or_default(),
             path: first.next().unwrap_or_default(),
-            headers: headers.map(|(name, value)| (name.to_lowercase(), value.trim().to_owned())).collect(),
+            key: key.map_or("", |(_, value)| value.trim()).to_owned(),
             body: String::from_utf8_lossy(&bytes[end + 4..]).into_owned(),
         })
-    }
-
-    fn header(&self, name: &str) -> &str {
-        self.headers.iter().find(|(found, _)| found == name).map_or("", |(_, value)| value)
     }
 }
 
 fn answer(mut stream: TcpStream, root: &Path) -> io::Result<()> {
-    // An accepted connection may take over that the server does not wait.
-    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let request = Request::read(&mut stream)?;
@@ -228,21 +219,18 @@ fn answer(mut stream: TcpStream, root: &Path) -> io::Result<()> {
             reply(&mut stream, "200 OK", "text/html; charset=utf-8", &PAGE.replace("{message}", &message))
         }
         ("GET", Some("ping")) => reply(&mut stream, "200 OK", "text/plain", "fox"),
-        ("GET", Some("stream")) => forward(stream, &request, &dir, secret),
+        ("GET", Some("stream")) => forward(stream, &request.key, &dir, secret),
         ("POST", Some("return")) => {
-            report(&mut stream, session(&dir).and_then(|session| session.give_back()))
+            report(&mut stream, Session::of(&dir).and_then(|session| session.give_back()))
         }
-        ("POST", Some("focus")) => report(&mut stream, session(&dir).and_then(|session| session.ask(FOCUS))),
+        ("POST", Some("focus")) => {
+            report(&mut stream, Session::of(&dir).and_then(|session| session.ask(FOCUS)))
+        }
         ("POST", Some("do")) => {
-            report(&mut stream, session(&dir).and_then(|session| act(&session, &request.body)))
+            report(&mut stream, Session::of(&dir).and_then(|session| act(&session, &request.body)))
         }
         _ => reply(&mut stream, "404 Not Found", "text/plain", "There is no such page."),
     }
-}
-
-fn session(dir: &Path) -> Result<Session> {
-    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    Session::open(dir.parent().unwrap_or(dir), name, None, None)
 }
 
 /// What a human does outside of the page itself: one word, and an address or a tab after a space.
@@ -278,16 +266,18 @@ fn reply(stream: &mut TcpStream, status: &str, kind: &str, body: &str) -> io::Re
 }
 
 /// Connects the page with the stream of the browser, as long as the human has it.
-fn forward(mut page: TcpStream, request: &Request, dir: &Path, secret: &str) -> io::Result<()> {
+fn forward(mut page: TcpStream, websocket: &str, dir: &Path, secret: &str) -> io::Result<()> {
     let port: u16 =
         fs::read_to_string(daemon_file(dir, "stream"))?.trim().parse().map_err(io::Error::other)?;
     let mut browser = TcpStream::connect(("127.0.0.1", port))?;
+    // A move of the mouse is small, and must not wait for the next one.
+    page.set_nodelay(true)?;
+    browser.set_nodelay(true)?;
     // The address is the permission here, so the origin of the page does not reach the browser.
     write!(
         browser,
         "GET /?pacing=ack&maxFps=20 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n\
-         Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\n\r\n",
-        request.header("sec-websocket-key")
+         Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {websocket}\r\n\r\n"
     )?;
     let is_taken = || key(dir).as_deref() == Some(secret);
     thread::scope(|scope| {

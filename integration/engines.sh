@@ -7,9 +7,7 @@ cleanup() {
   human_returns default || true
   "$fox" close >/dev/null 2>&1 || true
   agent-browser --session viewer close >/dev/null 2>&1 || true
-  kill "$site" 2>/dev/null || true
-  wait || true
-  rm -rf "$work"
+  finish
 }
 trap cleanup EXIT
 f() { timeout 60 "$fox" "$@"; }

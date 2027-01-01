@@ -8,9 +8,7 @@ cleanup() {
   human_returns loop || true
   fox --session loop close >/dev/null 2>&1 || true
   agent-browser --session human close >/dev/null 2>&1 || true
-  kill "$site" ${run:+"$run"} 2>/dev/null || true
-  wait || true
-  rm -rf "$work"
+  finish
 }
 trap cleanup EXIT
 

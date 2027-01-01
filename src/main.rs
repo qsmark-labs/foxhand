@@ -31,6 +31,8 @@ const OWNED: [&str; 13] = [
     "--state",
     "-p",
 ];
+/// The commands of fox itself. All others go to agent-browser.
+const OWN: [&str; 8] = ["take", "return", "handoff", "run", "status", "doctor", "forget", "download-url"];
 const USAGE: &str = "\
 fox [--session <name>] [--engine <name>] [--input-mode human|smooth|instant] <agent-browser command>
 fox [--session <name>] take      lock the agent out and show the live page to a human
@@ -107,12 +109,11 @@ fn run() -> Result<()> {
     let root = folder_of("XDG_DATA_HOME", ".local/share")?.join("fox");
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
-        ["--help" | "-h" | "help"]
-        | [
-            "take" | "return" | "handoff" | "run" | "status" | "doctor" | "forget" | "download-url",
-            "--help" | "-h",
-            ..,
-        ] => {
+        ["--help" | "-h" | "help"] => {
+            say(USAGE);
+            return Ok(());
+        }
+        [own, "--help" | "-h", ..] if OWN.contains(&own) => {
             say(USAGE);
             return Ok(());
         }
@@ -166,9 +167,7 @@ fn run() -> Result<()> {
             script::download(&session, button, Path::new(file))
         }
         ["download-url", url, file] => script::download_url(&session, url, Path::new(file)),
-        ["take" | "return" | "handoff" | "run" | "status" | "doctor" | "forget" | "download-url", ..] => {
-            Err(USAGE.to_owned())
-        }
+        [own, ..] if OWN.contains(&own) => Err(USAGE.to_owned()),
         _ => {
             session.refuse_locked()?;
             if !session.type_by_hand(&words)? {

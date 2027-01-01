@@ -9,15 +9,16 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{at, is_name, tool_path, wait_until};
+use crate::session::{at, has_ended, is_name, tool_path, wait_until};
 use crate::{Result, folder_of};
 
 pub const DEFAULT: &str = "chrome";
+const BUILT_IN: [(&str, Driver); 2] = [(DEFAULT, Driver::Chrome), ("lightpanda", Driver::Lightpanda)];
 /// An engine of the driver `cdp` listens within this time.
 const START_TIME: Duration = Duration::from_secs(20);
 /// Where a started engine of the driver `cdp` listens, and its process.
 const PORT: &str = "engine.port";
-pub const PID: &str = "engine.pid";
+const PID: &str = "engine.pid";
 
 /// Who starts the browser and how agent-browser talks to it.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,21 +86,18 @@ impl Engine {
     /// The engine of a file, or the built-in one of this name.
     pub fn load(name: &str) -> Result<Self> {
         let file = file(name)?;
-        let engine = match (is_name(name) && file.exists(), name) {
-            (true, _) => {
-                let text = fs::read_to_string(&file).map_err(at(&file))?;
-                toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?
-            }
-            (_, "chrome") => Self::built_in(Driver::Chrome),
-            (_, "lightpanda") => Self::built_in(Driver::Lightpanda),
-            _ => {
-                let file = folder()?.join("<name>.toml");
-                let known = names()?.join(", ");
-                return Err(format!(
-                    "'{name}' is not one of the engines: {known}. A file adds one: {}",
-                    file.display()
-                ));
-            }
+        let engine = if is_name(name) && file.exists() {
+            let text = fs::read_to_string(&file).map_err(at(&file))?;
+            toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?
+        } else if let Some((_, driver)) = BUILT_IN.iter().find(|(known, _)| *known == name) {
+            Self { name: String::new(), driver: *driver, program: None, args: Vec::new(), can: None }
+        } else {
+            let file = folder()?.join("<name>.toml");
+            let known = names()?.join(", ");
+            return Err(format!(
+                "'{name}' is not one of the engines: {known}. A file adds one: {}",
+                file.display()
+            ));
         };
         let is_attached = engine.driver == Driver::Cdp;
         let has_port = engine.args.iter().any(|arg| arg.contains("{port}"));
@@ -113,10 +111,6 @@ impl Engine {
             return Err(format!("{}: args are only for the driver cdp", file.display()));
         }
         Ok(Self { name: name.to_owned(), ..engine })
-    }
-
-    fn built_in(driver: Driver) -> Self {
-        Self { name: String::new(), driver, program: None, args: Vec::new(), can: None }
     }
 
     pub fn can(&self, ability: Ability) -> bool {
@@ -148,7 +142,9 @@ impl Engine {
                 browser.env("AGENT_BROWSER_ENGINE", "chrome").env("AGENT_BROWSER_PROFILE", profile(dir))
             }
             Driver::Firefox => browser.env("AGENT_BROWSER_ENGINE", "firefox"),
-            Driver::Lightpanda => browser.env("AGENT_BROWSER_ENGINE", "lightpanda"),
+            Driver::Lightpanda => {
+                browser.env("AGENT_BROWSER_ENGINE", "lightpanda").env("LIGHTPANDA_DISABLE_TELEMETRY", "true")
+            }
             Driver::Cdp => browser
                 .env_remove("AGENT_BROWSER_ENGINE")
                 .env("AGENT_BROWSER_CDP", fs::read_to_string(dir.join(PORT)).unwrap_or_default()),
@@ -195,25 +191,29 @@ impl Engine {
         let up = wait_until(
             START_TIME,
             || {
-                is_gone = !matches!(child.try_wait(), Ok(None));
+                is_gone = has_ended(&mut child);
                 is_gone || TcpStream::connect(("127.0.0.1", port)).is_ok()
             },
             "its start",
         );
         if is_gone || up.is_err() {
             let text = fs::read_to_string(&path).unwrap_or_default();
-            let last: Vec<&str> = text.lines().rev().take(5).collect();
-            let last = last.into_iter().rev().collect::<Vec<_>>().join("\n");
+            let lines: Vec<&str> = text.lines().collect();
+            let last = lines[lines.len().saturating_sub(5)..].join("\n");
             return Err(format!("{} does not listen on its port. It said:\n{last}", self.name));
         }
         Ok(())
     }
 }
 
+/// The process of an engine that fox started itself.
+pub fn own_process(dir: &Path) -> Option<u32> {
+    fs::read_to_string(dir.join(PID)).ok()?.parse().ok()
+}
+
 /// Whether fox started an engine for this session that has ended by itself.
 pub fn is_dead(dir: &Path) -> bool {
-    let pid = fs::read_to_string(dir.join(PID));
-    pid.is_ok_and(|pid| fs::read_link(format!("/proc/{pid}/exe")).is_err())
+    own_process(dir).is_some_and(|pid| fs::read_link(format!("/proc/{pid}/exe")).is_err())
 }
 
 pub fn profile(dir: &Path) -> PathBuf {
@@ -234,8 +234,8 @@ pub fn names() -> Result<Vec<String>> {
     let mut names: Vec<String> = files
         .filter(|path| path.extension().is_some_and(|end| end == "toml"))
         .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
-        .filter(|name| is_name(name) && !["chrome", "lightpanda"].contains(&name.as_str()))
+        .filter(|name| is_name(name) && !BUILT_IN.iter().any(|(known, _)| known == name))
         .collect();
     names.sort();
-    Ok(["chrome", "lightpanda"].map(str::to_owned).into_iter().chain(names).collect())
+    Ok(BUILT_IN.iter().map(|(name, _)| (*name).to_owned()).chain(names).collect())
 }

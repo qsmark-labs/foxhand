@@ -7,7 +7,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Stdio};
+use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, mem, thread};
@@ -131,6 +131,12 @@ impl Session {
         Ok(session)
     }
 
+    /// The session of a folder.
+    pub fn of(dir: &Path) -> Result<Self> {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        Self::open(dir.parent().unwrap_or(dir), name, None, None)
+    }
+
     /// A new session that tries an engine out.
     pub fn trial(root: &Path, engine: Engine) -> Result<Self> {
         let name = format!("doctor-{}-{}", engine.name, process::id());
@@ -227,7 +233,7 @@ impl Session {
             fs::remove_dir_all(&profile).map_err(at(&profile))?;
         }
         let folder = profile.join("Default");
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).map_err(at(&folder))?;
+        private_folder(&folder)?;
         // A later change of its file does not count for an open browser.
         let engine = serde_json::to_string(&self.engine).map_err(|e| e.to_string())?;
         for (file, text) in
@@ -252,7 +258,7 @@ impl Session {
         self.set_policy(ALLOW)?;
         let start = start_file(&self.dir);
         let folder = start.parent().unwrap_or(&start);
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(at(folder))?;
+        private_folder(folder)?;
         // agent-browser may have made it, open to others.
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).map_err(at(folder))?;
         let state = if self.is_trial { None } else { logins::load(self.root())? };
@@ -286,7 +292,6 @@ impl Session {
             .env("AGENT_BROWSER_IDLE_TIMEOUT_MS", "0")
             // Files that `download` did not ask for go away with the browser.
             .env("AGENT_BROWSER_DOWNLOAD_PATH", self.dir.join("downloads"))
-            .env("LIGHTPANDA_DISABLE_TELEMETRY", "true")
             .env_remove("AGENT_BROWSER_NAMESPACE")
             // These would drive a browser that fox did not start.
             .env_remove("AGENT_BROWSER_CDP")
@@ -347,13 +352,7 @@ impl Session {
     }
 
     fn call(&self, mut browser: Command, args: &[&str], input: &str) -> Result<String> {
-        // These change how the answer looks, and fox reads it.
-        browser.env_remove("AGENT_BROWSER_JSON").env_remove("AGENT_BROWSER_CONTENT_BOUNDARIES");
-        // A project's agent-browser.json may ask for JSON too.
-        if !args.contains(&"--json") {
-            browser.args(["--json", "false"]);
-        }
-        browser.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        plain(&mut browser, args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = browser.spawn().map_err(not_started)?;
         // A command that does not read its input closes it, so a failed write says nothing.
         let _ = child.stdin.take().map(|mut stdin| stdin.write_all(input.as_bytes()));
@@ -732,7 +731,7 @@ fn notify(message: &str, task: &str) -> Result<()> {
         .process_group(0)
         .spawn()
         .map_err(|e| format!("{name}: {e}"))?;
-    if wait_until(NOTIFY_TIME, || !matches!(child.try_wait(), Ok(None)), name).is_err() {
+    if wait_until(NOTIFY_TIME, || has_ended(&mut child), name).is_err() {
         // The shell and what it started.
         let _ = Command::new("kill").args(["-9", "--", &format!("-{}", child.id())]).status();
     }
@@ -802,7 +801,7 @@ fn closes_all(words: &[&str]) -> bool {
     words.contains(&"--all") && words.iter().any(|word| matches!(*word, "close" | "quit" | "exit"))
 }
 
-fn remove(file: &Path) -> Result<()> {
+pub fn remove(file: &Path) -> Result<()> {
     match fs::remove_file(file) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(at(file)(e)),
         _ => Ok(()),
@@ -815,6 +814,22 @@ fn is_typed(text: &str) -> bool {
 
 pub fn at(path: &Path) -> impl Fn(io::Error) -> String {
     move |e| format!("{}: {e}", path.display())
+}
+
+/// Makes a folder, and the ones above it, that only this user can open.
+pub fn private_folder(folder: &Path) -> Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(folder).map_err(at(folder))
+}
+
+/// Adds a command whose answer fox reads.
+fn plain<'a>(browser: &'a mut Command, args: &[&str]) -> &'a mut Command {
+    // These change how the answer looks.
+    browser.env_remove("AGENT_BROWSER_JSON").env_remove("AGENT_BROWSER_CONTENT_BOUNDARIES");
+    // A project's agent-browser.json may ask for JSON too.
+    if !args.contains(&"--json") {
+        browser.args(["--json", "false"]);
+    }
+    browser.args(args)
 }
 
 fn not_started(e: io::Error) -> String {
@@ -886,6 +901,10 @@ pub fn wait_until(limit: Duration, mut is_over: impl FnMut() -> bool, what: &str
     Ok(())
 }
 
+pub fn has_ended(child: &mut Child) -> bool {
+    !matches!(child.try_wait(), Ok(None))
+}
+
 /// Waits for a lock that all sessions share.
 pub fn hold(root: &Path, name: &str) -> Result<fs::File> {
     let path = root.join(name);
@@ -898,14 +917,13 @@ pub fn hold(root: &Path, name: &str) -> Result<fs::File> {
 pub fn address(dir: &Path) -> Result<Option<String>> {
     // Without the lock the question could start a new browser.
     let Some(_starting) = claim(dir, START_LOCK, false)? else { return Ok(None) };
-    let (Some(_), Some(root), Some(name)) = (running(dir), dir.parent(), dir.file_name()) else {
+    if running(dir).is_none() {
         return Ok(None);
-    };
-    let session = Session::open(root, name.to_string_lossy().into_owned(), None, None)?;
-    let mut browser = session.browser();
-    browser.args(["get", "url"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    }
+    let mut browser = Session::of(dir)?.browser();
+    plain(&mut browser, &["get", "url"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = browser.spawn().map_err(not_started)?;
-    if wait_until(PATIENCE, || !matches!(child.try_wait(), Ok(None)), "the question").is_err() {
+    if wait_until(PATIENCE, || has_ended(&mut child), "the question").is_err() {
         child.kill().and_then(|()| child.wait()).map_err(|e| e.to_string())?;
         return Ok(None);
     }
@@ -917,7 +935,7 @@ pub fn address(dir: &Path) -> Result<Option<String>> {
 fn claim(dir: &Path, name: &str, wait: bool) -> Result<Option<fs::File>> {
     let path = dir.join(name);
     loop {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(at(dir))?;
+        private_folder(dir)?;
         let file = match fs::File::create(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             file => file.map_err(at(&path))?,
@@ -1022,7 +1040,7 @@ fn sweep(root: &Path, starting: &Path) -> Result<()> {
             continue;
         }
         if running(&dir).is_some() {
-            close_left(root, &dir)?;
+            close_left(&dir)?;
             continue;
         }
         let Some(_start) = claim(&dir, START_LOCK, false)? else { continue };
@@ -1039,13 +1057,15 @@ fn sweep(root: &Path, starting: &Path) -> Result<()> {
 }
 
 /// Closes the browser of a script that was killed. A script removes its lock file when it ends.
-fn close_left(root: &Path, dir: &Path) -> Result<()> {
-    let (Some(name), true) = (dir.file_name(), dir.join(SCRIPT_LOCK).exists()) else { return Ok(()) };
+fn close_left(dir: &Path) -> Result<()> {
+    if !dir.join(SCRIPT_LOCK).exists() {
+        return Ok(());
+    }
     let Some(_script) = claim(dir, SCRIPT_LOCK, false)? else { return Ok(()) };
-    let name = name.to_string_lossy().into_owned();
-    eprintln!("fox: closing the browser of session '{name}', left by a killed script");
+    let session = Session::of(dir)?;
+    eprintln!("fox: closing the browser of session '{}', left by a killed script", session.name);
     remove(&dir.join(SCRIPT_LOCK))?;
-    Session::open(root, name, None, None)?.close()
+    session.close()
 }
 
 pub fn locked(dir: &Path) -> io::Result<bool> {

@@ -6,6 +6,10 @@ on:
   pull_request:
 permissions:
   contents: read
+# A new push to a pull request ends the run of the old one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     runs-on: ubuntu-26.04
@@ -62,10 +66,16 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fox-linux-x64
+      # Proves that this workflow built the archive: gh attestation verify.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: fox-linux-x64.tar.gz
       # A draft, so that a person reads the notes before anybody gets it.
       - run: gh release create "$GITHUB_REF_NAME" fox-linux-x64.tar.gz fox-linux-x64.tar.gz.sha256 --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft
         env:
