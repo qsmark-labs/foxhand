@@ -27,7 +27,7 @@ pub enum Driver {
     Chrome,
     Firefox,
     Lightpanda,
-    /// fox starts it, and agent-browser attaches over the Chrome DevTools Protocol.
+    /// fox starts it, and agent-browser attaches over the Chrome `DevTools` Protocol.
     Cdp,
 }
 
@@ -99,18 +99,20 @@ impl Engine {
                 file.display()
             ));
         };
-        let is_attached = engine.driver == Driver::Cdp;
-        let has_port = engine.args.iter().any(|arg| arg.contains("{port}"));
-        if is_attached && (engine.program.is_none() || !has_port) {
-            return Err(format!(
-                "{}: the driver cdp needs a program, and args with {{port}}",
-                file.display()
-            ));
-        }
-        if !is_attached && !engine.args.is_empty() {
-            return Err(format!("{}: args are only for the driver cdp", file.display()));
-        }
+        engine.check().map_err(|e| format!("{}: {e}", file.display()))?;
         Ok(Self { name: name.to_owned(), ..engine })
+    }
+
+    fn check(&self) -> Result<()> {
+        let is_attached = self.driver == Driver::Cdp;
+        let has_port = self.args.iter().any(|arg| arg.contains("{port}"));
+        if is_attached && (self.program.is_none() || !has_port) {
+            return Err("the driver cdp needs a program, and args with {port}".to_owned());
+        }
+        if !is_attached && !self.args.is_empty() {
+            return Err("args are only for the driver cdp".to_owned());
+        }
+        Ok(())
     }
 
     pub fn can(&self, ability: Ability) -> bool {
@@ -239,3 +241,6 @@ pub fn names() -> Result<Vec<String>> {
     names.sort();
     Ok(BUILT_IN.iter().map(|(name, _)| (*name).to_owned()).chain(names).collect())
 }
+
+#[cfg(test)]
+mod tests;

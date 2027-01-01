@@ -9,7 +9,7 @@ FOX is a small Rust command over the stock agent-browser binary, see
 
 Commands:
 - `make build` — build dist/fox
-- `make test` — format check, lint, shellcheck and known vulnerabilities of the crates
+- `make test` — format check, strict lint, unit and property tests, shellcheck, and the vulnerabilities, licences and sources of the crates
 - `make integration` — real browser tests, no skips
 - `make package` — the archive of a release, dist/fox-linux-x64.tar.gz
 - `make install` — put `fox` and its agent skill into the home directory, only when the owner asks

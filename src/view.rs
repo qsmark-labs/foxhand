@@ -63,7 +63,8 @@ pub fn show(dir: &Path) -> Result<()> {
     let root = dir.parent().unwrap_or(dir);
     let _held = hold(root, LIVE_LOCK)?;
     if key(dir).is_none() {
-        let key: String = Key::generate()[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+        let secret = Key::generate();
+        let key = secret[..16].iter().fold(String::new(), |key, byte| format!("{key}{byte:02x}"));
         logins::write(&dir.join(KEY), key.as_bytes())?;
     }
     if is_shown(dir) {
@@ -165,7 +166,7 @@ struct Request {
 }
 
 impl Request {
-    fn read(stream: &mut TcpStream) -> io::Result<Self> {
+    fn read(mut stream: impl Read) -> io::Result<Self> {
         let mut bytes = Vec::new();
         let mut part = [0; 1024];
         let mut wanted = None;
@@ -294,7 +295,7 @@ fn forward(mut page: TcpStream, websocket: &str, dir: &Path, secret: &str) -> io
 fn copy(mut from: TcpStream, mut to: TcpStream, is_taken: &dyn Fn() -> bool) {
     let _ = from.set_read_timeout(Some(LOOK));
     let _ = to.set_write_timeout(Some(Duration::from_secs(30)));
-    let mut part = [0; 32 * 1024];
+    let mut part = vec![0; 32 * 1024];
     let mut looked = Instant::now();
     loop {
         if looked.elapsed() > LOOK {
@@ -313,3 +314,6 @@ fn copy(mut from: TcpStream, mut to: TcpStream, is_taken: &dyn Fn() -> bool) {
     let _ = from.shutdown(Shutdown::Both);
     let _ = to.shutdown(Shutdown::Both);
 }
+
+#[cfg(test)]
+mod tests;

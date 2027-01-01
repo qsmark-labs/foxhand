@@ -8,11 +8,12 @@ build:
 	mkdir -p dist
 	cp target/$(target)/release/fox dist/fox
 
-# Needs shellcheck and cargo-audit too.
+# Needs shellcheck and cargo-deny too.
 test:
 	cargo fmt --check
-	cargo clippy --locked -- -D warnings
-	cargo audit --deny warnings
+	cargo clippy --locked --all-targets -- -D warnings
+	cargo test --locked
+	cargo deny --locked check
 	shellcheck -x -P SCRIPTDIR install.sh package.sh integration/fox.sh integration/scripts.sh integration/agents.sh integration/engines.sh integration/live.sh
 
 # Needs Chrome or Chromium, Firefox, the tools of tools.tsv on PATH, jq, and Go for the test site.
