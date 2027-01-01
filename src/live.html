@@ -17,7 +17,6 @@
   button[aria-pressed=true] { border-color: var(--go); }
   #address { flex: 1; min-width: 0; padding: 0 10px; font-size: 16px; }
   #tabs { max-width: 30%; }
-  #tabs[hidden] { display: none; }
   main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
   #screen { max-width: 100%; max-height: 100%; background: white; touch-action: pinch-zoom; cursor: default; }
   #keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
@@ -115,7 +114,11 @@ const held = (event) => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (even
 const mouse = (eventType, event, more) => send("input_mouse", { eventType, ...place(event), modifiers: held(event), ...more });
 const button = (event) => ["left", "middle", "right"][event.button] ?? "none";
 let isDown = false, pointer = "";
-screen.addEventListener("pointerdown", (event) => { pointer = event.pointerType; });
+const fingers = new Map();
+screen.addEventListener("pointerdown", (event) => {
+  pointer = event.pointerType;
+  if (pointer === "touch") fingers.set(event.pointerId, event);
+});
 screen.addEventListener("mousedown", (event) => {
   event.preventDefault();
   isDown = true;
@@ -153,8 +156,6 @@ screen.addEventListener("wheel", (event) => {
   event.preventDefault();
   mouse("mouseWheel", event, { deltaX: event.deltaX, deltaY: event.deltaY });
 }, { passive: false });
-const fingers = new Map();
-screen.addEventListener("pointerdown", (event) => { if (event.pointerType === "touch") fingers.set(event.pointerId, event); });
 screen.addEventListener("pointermove", (event) => {
   const before = fingers.get(event.pointerId);
   if (!before || fingers.size > 1) return;
@@ -184,16 +185,17 @@ function type(text) {
     press(key, "", code, 0);
   }
 }
+// The letter is not known yet, the text of the field brings it.
+const isUnknown = (event) => event.isComposing || ["Unidentified", "Dead", "Process"].includes(event.key);
 keys.addEventListener("keydown", (event) => {
   const isPaste = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v";
-  if (isPaste || event.isComposing || ["Unidentified", "Dead", "Process"].includes(event.key)) return;
+  if (isPaste || isUnknown(event)) return;
   event.preventDefault();
   // AltGr reports Ctrl and Alt, but it only makes another letter.
   press(event.key, event.code, event.keyCode, event.getModifierState("AltGraph") ? 0 : held(event), false);
 });
 keys.addEventListener("keyup", (event) => {
-  if (event.isComposing || ["Unidentified", "Dead", "Process"].includes(event.key)) return;
-  send("input_keyboard", { eventType: "keyUp", key: event.key, code: event.code, windowsVirtualKeyCode: event.keyCode, modifiers: held(event) });
+  if (!isUnknown(event)) press(event.key, event.code, event.keyCode, held(event), true);
 });
 keys.addEventListener("input", () => {
   // Whole letters, because an emoji counts as two in a string.

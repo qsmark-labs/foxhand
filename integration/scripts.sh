@@ -8,9 +8,7 @@ cleanup() {
   human_returns loop || true
   fox --session loop close >/dev/null 2>&1 || true
   agent-browser --session human close >/dev/null 2>&1 || true
-  kill "$site" ${run:+"$run"} 2>/dev/null || true
-  wait || true
-  rm -rf "$work"
+  finish
 }
 trap cleanup EXIT
 
@@ -66,6 +64,8 @@ echo 'let page = open(args[0]); print("waiting"); page.wait(3000);' >"$work/slow
 fox --session loop run "$work/slow.rhai" "$url/login" >"$work/steps" 2>&1 &
 run=$!
 until_in waiting "$work/steps"
+# A takeover before the wait begins would end the script by itself.
+timeout 20 bash -c 'until pgrep -f "agent-browser [-].*wait 3000" >/dev/null; do sleep 0.02; done'
 fox --session loop take >/dev/null &
 taken=$!
 until_in deny "$work/.local/share/fox/loop/policy.json"

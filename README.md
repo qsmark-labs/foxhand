@@ -17,7 +17,7 @@ Agents drive a browser well until a page needs a login, a file, or the same step
 
 It runs on Linux x86_64 and needs Google Chrome or Chromium. On Ubuntu take [Google's .deb](https://www.google.com/chrome/), because the Chromium there is a snap.
 
-Download `fox-linux-x64.tar.gz` from the releases of this repository, then:
+Download `fox-linux-x64.tar.gz` from the releases of this repository (`gh attestation verify fox-linux-x64.tar.gz --repo qsmark-labs/foxhand` proves where it was built), then:
 
 ```bash
 tar -xzf fox-linux-x64.tar.gz && cd fox-linux-x64
@@ -42,7 +42,7 @@ fox open https://example.com          # any agent-browser command, in the agent'
 fox snapshot -i                       # the controls of the page
 fox click "a"
 fox download "a.pdf" paper.pdf        # clicks it and saves the original file, the page stays open
-fox download-url <url> paper.pdf      # the same for a direct address, with the login of the browser
+fox download-url <url> paper.pdf      # the same for a direct address, with the login of the browser; open a page of that site first
 fox take                              # the agent is locked out, a human works in the live page
 fox return                            # the agent continues in the same page; Done on the live page does the same
 fox handoff "Sign in, please" 30      # notify a human, take, wait up to 30 minutes for the return

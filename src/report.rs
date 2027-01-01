@@ -8,7 +8,7 @@ use std::process::Command;
 use std::thread;
 use std::time::Instant;
 
-use crate::engine::{Engine, PID, names};
+use crate::engine::{Engine, names, own_process};
 use crate::logins;
 use crate::session::{
     Session, address, engine_of, has_script, locked, message, running, say, sessions, tool_path,
@@ -20,17 +20,11 @@ const TOOLS: &str = include_str!("../tools.tsv");
 /// One line per session with a browser, a script or a waiting human.
 pub fn status(root: &Path) -> Result<()> {
     let processes = processes();
-    let lines: Vec<Option<String>> = thread::scope(|scope| {
-        let lines: Vec<_> = sessions(root)?
-            .into_iter()
-            .map(|dir| {
-                let processes = &processes;
-                scope.spawn(move || line(&dir, processes))
-            })
-            .collect();
-        Ok::<_, String>(lines.into_iter().filter_map(|line| line.join().ok()).collect())
-    })?;
-    let lines: Vec<String> = lines.into_iter().flatten().collect();
+    let dirs = sessions(root)?;
+    let lines: Vec<String> = thread::scope(|scope| {
+        let lines: Vec<_> = dirs.iter().map(|dir| scope.spawn(|| line(dir, &processes))).collect();
+        lines.into_iter().filter_map(|line| line.join().ok().flatten()).collect()
+    });
     if lines.is_empty() {
         say("no browser is open");
         return Ok(());
@@ -52,8 +46,7 @@ fn line(dir: &Path, processes: &HashMap<u32, Vec<u32>>) -> Option<String> {
         _ => "agent",
     };
     // An engine that fox started itself is not below the daemon.
-    let own = fs::read_to_string(dir.join(PID)).ok().and_then(|pid| pid.parse().ok());
-    let own = own.map_or(0, |pid| memory(pid, processes));
+    let own = own_process(dir).map_or(0, |pid| memory(pid, processes));
     let (memory, page) = match daemon {
         Some(pid) => (
             format!("{} MB", (memory(pid, processes) + own) / 1024),

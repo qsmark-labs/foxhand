@@ -4,11 +4,10 @@ source "$(dirname "$0")/lib.sh"
 cleanup() {
   human_returns default || true
   human_returns second || true
+  human_returns framed || true
   "$fox" close --all >/dev/null 2>&1 || true
   viewer close >/dev/null 2>&1 || true
-  kill "$site" 2>/dev/null || true
-  wait || true
-  rm -rf "$work"
+  finish
 }
 trap cleanup EXIT
 f() { timeout 60 "$fox" "$@"; }
@@ -85,7 +84,18 @@ until_address "$url/login" "the address bar opens a page"
 viewer click '[data-do=back]' >/dev/null
 until_address "$url/form" "back goes back"
 
+# While a button works, its kind of command passes, so wait for its end.
+viewer eval "(async () => { while (message.textContent === '…') await new Promise((done) => setTimeout(done, 50)); return 1; })()" >/dev/null
 is "the agent cannot go to another page meanwhile" "$(agent-browser --session default open "$url/login" 2>&1 | grep -c 'denied by policy')" 1
+
+# The agent works in a frame, and the human taps a field outside of it.
+f --session framed open "$url/form" >/dev/null
+f --session framed eval "const inner = document.createElement('iframe'); inner.id = 'inner'; inner.srcdoc = 'x'; document.body.append(inner); document.getElementById('text').focus()" >/dev/null
+f --session framed frame '#inner' >/dev/null
+f --session framed take >"$work/framed"
+is "a field outside of the agent's frame counts" "$(curl -s -X POST "$(address_of "$work/framed")focus")" '"field"'
+human_returns framed
+f --session framed close >/dev/null
 
 # Two humans at once, each on an own address.
 f --session second open "$url/login" >/dev/null
@@ -105,8 +115,9 @@ wait "$first"
 is "Done twice at once gives back once" "$(cat "$work/first" "$work/last" | grep -c 'The agent has control')" 1
 is "and the other one breaks nothing" "$(cat "$work/first" "$work/last" | grep -cE 'nobody took|was given back')" 1
 f --session twice take >"$work/twice"
-kill "$(cat "$(find "$work" "${XDG_RUNTIME_DIR:-$work}" -name twice.pid 2>/dev/null | head -1)")"
-sleep 1
+daemon=$(cat "$(find "$work" "${XDG_RUNTIME_DIR:-$work}" -name twice.pid 2>/dev/null | head -1)")
+kill "$daemon"
+timeout 20 bash -c 'while [ -e "/proc/$0/exe" ]; do sleep 0.1; done' "$daemon" || fail "the daemon did not end"
 is "a button starts no new browser" "$(curl -s -d "open $url/form" "$(address_of "$work/twice")do")" "the browser is gone"
 human_returns twice || true
 
@@ -114,8 +125,7 @@ viewer click '#done' >/dev/null
 timeout 20 bash -c 'until AGENT_BROWSER_SESSION=viewer agent-browser get text "#over" 2>/dev/null | grep -q "The agent has control"; do sleep 0.2; done' || fail "Done says nothing: $(viewer get text '#over')"
 echo "ok   Done gives the page back"
 is "the agent goes on in the same page" "$(f get url)" "$url/form"
-timeout 5 bash -c 'while curl -s http://localhost:4848 >/dev/null; do sleep 0.1; done' || fail "the live page is still served"
-echo "ok   the port is free again"
+is_free "the port is free again"
 is "nothing of fox runs on" "$(pgrep -fc 'fox serve-live-pages' || true)" 0
 
 # A script waits for the button.
@@ -128,3 +138,4 @@ is "the human reads what to do" "$(curl -s "$page" | grep -c 'Press the button</
 is "Done answers" "$(curl -s -X POST "${page}return" | head -1)" "The agent has control of session 'wait'."
 wait "$run" || fail "the script did not go on: $(cat "$work/out")"
 is "a script goes on after Done" "$(tail -1 "$work/out")" "went on in $url/form"
+is_free "the live page ends after the last Done"
