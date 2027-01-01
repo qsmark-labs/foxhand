@@ -81,6 +81,12 @@ fn a_pause_is_a_human_one() {
     assert!((0..1000).map(|_| pause()).all(|pause| (60..180).contains(&pause)));
 }
 
+#[test]
+fn a_name_is_no_way_up() {
+    assert!(is_name("a-B_1"));
+    assert!(!is_name("") && !is_name(".") && !is_name("..") && !is_name("a/b"));
+}
+
 proptest! {
     #[test]
     fn a_cleaned_text_cannot_control_a_terminal(text in any::<String>()) {

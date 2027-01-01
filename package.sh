@@ -14,8 +14,12 @@ install -m644 "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "
 install -m755 examples/papers.rhai "dist/$name/examples"
 install -m644 examples/engines/*.toml "dist/$name/examples/engines"
 
+# Without the crates of the tests, which are not in the binary.
+inside=$(cargo tree --locked --edges normal --target x86_64-unknown-linux-musl --prefix none --format '{p}' |
+  awk '{ print $1, substr($2, 2) }' | sort -u)
 cargo metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-musl |
-  jq -r '.packages[] | select(.source) | [.name, .version, .license // "-", .repository // "-", .manifest_path] | @tsv' |
+  jq -r --arg inside "$inside" '($inside | split("\n")) as $inside | .packages[] |
+    select(.source and ("\(.name) \(.version)" | IN($inside[]))) | [.name, .version, .license // "-", .repository // "-", .manifest_path] | @tsv' |
   while IFS=$'\t' read -r crate version license repository manifest; do
     printf '\n==== %s %s, %s, %s\n' "$crate" "$version" "$license" "$repository"
     find "$(dirname "$manifest")" -maxdepth 1 -type f \
