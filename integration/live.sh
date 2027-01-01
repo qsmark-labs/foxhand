@@ -4,6 +4,7 @@ source "$(dirname "$0")/lib.sh"
 cleanup() {
   human_returns default || true
   human_returns second || true
+  human_returns framed || true
   "$fox" close --all >/dev/null 2>&1 || true
   viewer close >/dev/null 2>&1 || true
   finish
@@ -87,6 +88,15 @@ until_address "$url/form" "back goes back"
 viewer eval "(async () => { while (message.textContent === '…') await new Promise((done) => setTimeout(done, 50)); return 1; })()" >/dev/null
 is "the agent cannot go to another page meanwhile" "$(agent-browser --session default open "$url/login" 2>&1 | grep -c 'denied by policy')" 1
 
+# The agent works in a frame, and the human taps a field outside of it.
+f --session framed open "$url/form" >/dev/null
+f --session framed eval "const inner = document.createElement('iframe'); inner.id = 'inner'; inner.srcdoc = 'x'; document.body.append(inner); document.getElementById('text').focus()" >/dev/null
+f --session framed frame '#inner' >/dev/null
+f --session framed take >"$work/framed"
+is "a field outside of the agent's frame counts" "$(curl -s -X POST "$(address_of "$work/framed")focus")" '"field"'
+human_returns framed
+f --session framed close >/dev/null
+
 # Two humans at once, each on an own address.
 f --session second open "$url/login" >/dev/null
 f --session second take >"$work/second"
@@ -105,8 +115,9 @@ wait "$first"
 is "Done twice at once gives back once" "$(cat "$work/first" "$work/last" | grep -c 'The agent has control')" 1
 is "and the other one breaks nothing" "$(cat "$work/first" "$work/last" | grep -cE 'nobody took|was given back')" 1
 f --session twice take >"$work/twice"
-kill "$(cat "$(find "$work" "${XDG_RUNTIME_DIR:-$work}" -name twice.pid 2>/dev/null | head -1)")"
-sleep 1
+daemon=$(cat "$(find "$work" "${XDG_RUNTIME_DIR:-$work}" -name twice.pid 2>/dev/null | head -1)")
+kill "$daemon"
+timeout 20 bash -c 'while [ -e "/proc/$0/exe" ]; do sleep 0.1; done' "$daemon" || fail "the daemon did not end"
 is "a button starts no new browser" "$(curl -s -d "open $url/form" "$(address_of "$work/twice")do")" "the browser is gone"
 human_returns twice || true
 

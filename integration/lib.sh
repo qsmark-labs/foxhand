@@ -1,5 +1,7 @@
 # Sourced by the tests with <fox> <fixture>: an own home, the local test site and the checks.
 set -euo pipefail
+# Only an agent has no terminal, and the tests are one.
+exec </dev/null
 fox=$(realpath "$1") fixture=$(realpath "$2")
 work=$(mktemp -d)
 unset DISPLAY WAYLAND_DISPLAY XDG_DATA_HOME AGENT_BROWSER_SESSION CLAUDE_CODE_SESSION_ID

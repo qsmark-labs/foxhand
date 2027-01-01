@@ -19,7 +19,7 @@ fox snapshot -i                              # controls with refs like @e3
 fox click @e3; fox fill "#q" "text"; fox wait ".result"
 fox eval "document.title"                     # runs JavaScript in the page
 fox download "a.pdf-link" out/paper.pdf      # clicks it in the open page, keeps the original file
-fox download-url <url> out/paper.pdf         # for a direct address of a file
+fox download-url <url> out/paper.pdf         # for a direct address of a file; open a page of that site first
 fox close                                    # always: nothing else stops the browser
 ```
 

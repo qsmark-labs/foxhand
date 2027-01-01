@@ -55,6 +55,7 @@ f open "data:text/html,<a id=x href='data:text/csv,no' download=x>x</a>" >/dev/n
 refused "something else than a PDF" f download "#x" "$work/no.pdf"
 [ ! -e "$work/no.pdf" ] || fail "the wrong file was kept"
 [ ! -e "$work/Downloads" ] || fail "a file was dropped into the home directory"
+refused "the cookies of no browser" f --session none cookies get
 refused "an address without http" f download-url file:///etc/passwd "$work/passwd"
 f open 'data:text/html,<p id=p></p><script>p.textContent = "a\x1b]52;c;eA==\x07b\x9bc"</script>' >/dev/null
 is "a page cannot control the terminal" "$(f get text "#p" | od -An -c | tr -d ' \n')" 'a]52;c;eA==bc\n'
@@ -62,6 +63,11 @@ printf '{"json": true}' >"$work/agent-browser.json"
 f open 'data:text/html,<input id=d type=date>' >/dev/null
 (cd "$work" && f fill "#d" 2026-12-31 >/dev/null)
 is "a project's settings do not change what fox reads" "$(f get value "#d")" 2026-12-31
+# Settings that start a browser differ here, and agent-browser would start it again with an empty page.
+printf '{"userAgent": "x", "colorScheme": "dark"}' >"$work/agent-browser.json"
+f eval 'window.kept = "here"' >/dev/null
+(cd "$work" && f status >/dev/null && f take >/dev/null && human_returns default)
+is "status, take and return leave the page alone anywhere" "$(f eval 'window.kept')" '"here"'
 rm "$work/agent-browser.json"
 
 # The same login on another engine, chosen inside a script, then back to Chromium.
@@ -140,6 +146,7 @@ for command in 'fill #note x' 'get value #note' snapshot screenshot 'eval 1' clo
   '--headed get url' '--engine lightpanda get url' '--action-policy=/dev/null get url'; do
   # shellcheck disable=SC2086
   refused "locked: $command" f $command
+  grep -qE 'a human has control|is set by fox|only a human' "$work/out" || fail "$command was refused for another reason: $(cat "$work/out")"
 done
 refused "locked: close --all from another session" f --session other close --all
 refused "locked: dashboard stop from another session" f --session other dashboard stop
@@ -161,3 +168,8 @@ is "a handoff ends after its minutes" "$(grep -c 'nobody gave the page back in t
 is "and leaves nothing" "$(f status | grep -c own || true)" 0
 is "agent works after return" "$(f get value "#note")" back
 is "same page all along" "$(f get text "#nonce")" "$nonce"
+
+# A caller such as cron has another folder for the sockets.
+XDG_RUNTIME_DIR=$work/cron f --session cron open about:blank >/dev/null
+f close --all >/dev/null
+is "close --all closes every session" "$(f status)" "no browser is open"

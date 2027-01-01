@@ -26,7 +26,9 @@ const LISTEN: (&str, u16) = ("127.0.0.1", 4848);
 const PAGE: &str = include_str!("live.html");
 /// What has the focus: a text field, a frame of another site that nobody can look into, or something else.
 const FOCUS: &str = r#"(() => {
-  let at = document.activeElement, inner;
+  // The agent may have selected a frame, and then this runs in there.
+  let at, inner;
+  try { at = top.document.activeElement; } catch { return "frame"; }
   while ((inner = at?.shadowRoot?.activeElement ?? at?.contentDocument?.activeElement)) at = inner;
   if (at?.matches("iframe, frame")) return "frame";
   const field = "textarea, input:not([type=button], [type=checkbox], [type=color], [type=file], [type=image], [type=radio], [type=range], [type=reset], [type=submit])";

@@ -42,7 +42,7 @@ fox open https://example.com          # any agent-browser command, in the agent'
 fox snapshot -i                       # the controls of the page
 fox click "a"
 fox download "a.pdf" paper.pdf        # clicks it and saves the original file, the page stays open
-fox download-url <url> paper.pdf      # the same for a direct address, with the login of the browser
+fox download-url <url> paper.pdf      # the same for a direct address, with the login of the browser; open a page of that site first
 fox take                              # the agent is locked out, a human works in the live page
 fox return                            # the agent continues in the same page; Done on the live page does the same
 fox handoff "Sign in, please" 30      # notify a human, take, wait up to 30 minutes for the return
