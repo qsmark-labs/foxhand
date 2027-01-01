@@ -61,12 +61,7 @@ pub fn load(root: &Path) -> Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         sealed => sealed.map_err(at(&file))?,
     };
-    let opened = cipher().and_then(|cipher| {
-        let (nonce, text) = sealed.split_at_checked(NONCE).ok_or("it is cut off")?;
-        let nonce = XNonce::try_from(nonce).map_err(|e| e.to_string())?;
-        cipher.decrypt(&nonce, text).map_err(|_| "it is damaged or has another key".to_owned())
-    });
-    opened.map(Some).map_err(|e| {
+    cipher().and_then(|cipher| unseal(&cipher, &sealed)).map(Some).map_err(|e| {
         format!("the kept logins do not open: {e}. To start without them, delete {}", file.display())
     })
 }
@@ -77,27 +72,45 @@ fn kept(root: &Path) -> Result<Value> {
 
 fn save(root: &Path, logins: &Value) -> Result<()> {
     make_key()?;
-    let nonce = XNonce::generate();
-    let text = cipher()?.encrypt(&nonce, logins.to_string().as_bytes()).map_err(|e| e.to_string())?;
-    write(&path(root), &[&nonce[..], &text].concat())
+    write(&path(root), &seal(&cipher()?, logins.to_string().as_bytes())?)
 }
 
-/// Adds what `now` has new against `start`, the state the browser began with, and takes away what
-/// is gone at the site of `url`, where the human was last. Logins that other sessions kept in the
-/// meantime stay, except for that site. Returns the sites that changed.
+fn seal(cipher: &XChaCha20Poly1305, text: &[u8]) -> Result<Vec<u8>> {
+    let nonce = XNonce::generate();
+    let text = cipher.encrypt(&nonce, text).map_err(|e| e.to_string())?;
+    Ok([&nonce[..], &text].concat())
+}
+
+fn unseal(cipher: &XChaCha20Poly1305, sealed: &[u8]) -> Result<Vec<u8>> {
+    let (nonce, text) = sealed.split_at_checked(NONCE).ok_or("it is cut off")?;
+    let nonce = XNonce::try_from(nonce).map_err(|e| e.to_string())?;
+    cipher.decrypt(&nonce, text).map_err(|_| "it is damaged or has another key".to_owned())
+}
+
+/// Adds the login a human made between `start`, the state the browser began with, and `now`.
+/// Returns the sites that changed.
 pub fn add(root: &Path, start: Option<&[u8]>, now: &[u8], url: &str) -> Result<Vec<String>> {
     let _held = hold(root, "logins.lock")?;
     let start = start.map_or(Ok(json!({})), parse)?;
     let now = parse(now)?;
     let mut kept = kept(root)?;
+    let changed = merge(&mut kept, &start, &now, host(url));
+    save(root, &kept)?;
+    Ok(changed.into_iter().collect())
+}
+
+/// Adds to `kept` what `now` has new against `start`, and takes away what is gone at `host`, where
+/// the human was last. Logins that other sessions kept in the meantime stay, except for that site.
+/// Returns the sites that changed.
+fn merge(kept: &mut Value, start: &Value, now: &Value, host: &str) -> BTreeSet<String> {
     let mut changed = BTreeSet::new();
     for (list, names) in LISTS {
-        let (old, new) = (entries(&start, list), entries(&now, list));
-        let mut all = entries(&kept, list).to_vec();
+        let (old, new) = (entries(start, list), entries(now, list));
+        let mut all = entries(kept, list).to_vec();
         let is_same = |one: &Value, other: &Value| names.iter().all(|name| one[name] == other[name]);
         for entry in new.iter().filter(|entry| !old.contains(entry)) {
             let newer = all.iter().any(|other| is_same(entry, other) && !old.contains(other));
-            if !newer || belongs(entry, host(url)) {
+            if !newer || belongs(entry, host) {
                 all.retain(|other| !is_same(entry, other));
                 all.push(entry.clone());
                 changed.insert(site(entry).to_owned());
@@ -105,9 +118,8 @@ pub fn add(root: &Path, start: Option<&[u8]>, now: &[u8], url: &str) -> Result<V
         }
         // The human signed out. An entry another session kept since then is not in `old`.
         all.retain(|entry| {
-            let is_gone = old.contains(entry)
-                && belongs(entry, host(url))
-                && !new.iter().any(|other| is_same(entry, other));
+            let is_gone =
+                old.contains(entry) && belongs(entry, host) && !new.iter().any(|other| is_same(entry, other));
             if is_gone {
                 changed.insert(site(entry).to_owned());
             }
@@ -115,8 +127,7 @@ pub fn add(root: &Path, start: Option<&[u8]>, now: &[u8], url: &str) -> Result<V
         });
         kept[list] = all.into();
     }
-    save(root, &kept)?;
-    Ok(changed.into_iter().collect())
+    changed
 }
 
 /// Removes everything that is kept for `name`, for its parent sites and for the sites below it.
@@ -189,3 +200,6 @@ fn parse(text: &[u8]) -> Result<Value> {
 fn entries<'a>(state: &'a Value, list: &str) -> &'a [Value] {
     state[list].as_array().map_or(&[], Vec::as_slice)
 }
+
+#[cfg(test)]
+mod tests;

@@ -192,7 +192,7 @@ impl Session {
         // The file stays as it was behind an engine that knows no login.
         if self.is_open() && self.engine.can(Ability::Login) {
             let start = start_file(&self.dir);
-            self.call(self.own_browser(), &["state", "save", &start.to_string_lossy()], "")?;
+            Self::call(self.own_browser(), &["state", "save", &start.to_string_lossy()], "")?;
         }
         self.end()?;
         let old = mem::replace(&mut self.engine, engine);
@@ -206,13 +206,13 @@ impl Session {
     /// Starts the browser now, because a folder without a browser is removed.
     fn begin(&self) -> Result<()> {
         self.prepare()?;
-        self.call(self.browser(), &["open", "about:blank"], "").map(drop)
+        Self::call(self.browser(), &["open", "about:blank"], "").map(drop)
     }
 
     /// Ends the browser and keeps the folder.
     fn end(&self) -> Result<()> {
         if let Some(pid) = running(&self.dir) {
-            self.call(self.own_browser(), &["close"], "")?;
+            Self::call(self.own_browser(), &["close"], "")?;
             wait_for_end(pid)?;
         }
         stop_engine(&self.dir, false)
@@ -369,12 +369,12 @@ impl Session {
     }
 
     fn run_with(&self, args: &[&str], input: &str) -> Result<String> {
-        self.with_browser(args, |browser| self.call(browser, args, input))
+        self.with_browser(args, |browser| Self::call(browser, args, input))
     }
 
-    fn call(&self, mut browser: Command, args: &[&str], input: &str) -> Result<String> {
+    fn call(mut browser: Command, args: &[&str], input: &str) -> Result<String> {
         plain(&mut browser, args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = browser.spawn().map_err(not_started)?;
+        let mut child = browser.spawn().map_err(|e| not_started(&e))?;
         // A command that does not read its input closes it, so a failed write says nothing.
         let _ = child.stdin.take().map(|mut stdin| stdin.write_all(input.as_bytes()));
         let output = child.wait_with_output().map_err(|e| e.to_string())?;
@@ -444,7 +444,7 @@ impl Session {
     }
 
     pub fn close(&self) -> Result<()> {
-        self.with_browser(&["close"], |_| self.call(self.own_browser(), &["close"], "")).map(drop)
+        self.with_browser(&["close"], |_| Self::call(self.own_browser(), &["close"], "")).map(drop)
     }
 
     pub fn is_open(&self) -> bool {
@@ -474,8 +474,8 @@ impl Session {
     fn keep_login(&self) -> Result<Vec<String>> {
         self.engine.need(Ability::Login)?;
         let (before, now) = (self.dir.join(BEFORE), self.dir.join("now.json"));
-        let url = self.call(self.own_browser(), &["get", "url"], "")?;
-        self.call(self.own_browser(), &["state", "save", &now.to_string_lossy()], "")?;
+        let url = Self::call(self.own_browser(), &["get", "url"], "")?;
+        Self::call(self.own_browser(), &["state", "save", &now.to_string_lossy()], "")?;
         let start = match fs::read(&before) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             start => Some(start.map_err(at(&before))?),
@@ -484,9 +484,9 @@ impl Session {
         let sites = logins::add(self.root(), start.as_deref(), &state, &url);
         // The next return compares with what is kept now, so a later sign-out in this browser counts.
         if sites.is_ok() {
-            fs::rename(&now, &before).map_err(at(&now))?
+            fs::rename(&now, &before).map_err(at(&now))?;
         } else {
-            remove(&now)?
+            remove(&now)?;
         }
         sites
     }
@@ -562,7 +562,7 @@ impl Session {
         now.engine.need(Ability::Takeover)?;
         self.set_policy(LOCK)?;
         // Commands of one session run in order, so this returns once the agent's last action is done.
-        self.call(now.own_browser(), &["get", "url"], "")
+        Self::call(now.own_browser(), &["get", "url"], "")
             .and_then(|_| view::show(&self.dir))
             .map_err(|e| format!("session '{}' is locked, but {e}", self.name))?;
         say(&format!("You have control of session '{}': {}", self.name, self.live_page()));
@@ -593,7 +593,7 @@ impl Session {
             return Err("the browser is gone".to_owned());
         }
         self.set_policy(policy)?;
-        let done = self.call(self.own_browser(), words, "");
+        let done = Self::call(self.own_browser(), words, "");
         self.set_policy(LOCK)?;
         done
     }
@@ -709,7 +709,8 @@ fn is_noise(line: &str) -> bool {
 
 /// Runs agent-browser and shows what it prints, without control characters.
 fn show(browser: &mut Command) -> Result<process::ExitStatus> {
-    let mut child = browser.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(not_started)?;
+    let mut child =
+        browser.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| not_started(&e))?;
     let (output, errors) = (child.stdout.take(), child.stderr.take());
     let is_file = thread::scope(|scope| {
         let errors = scope.spawn(|| relay(errors, io::stderr()));
@@ -742,17 +743,14 @@ fn relay(from: Option<impl Read>, mut to: impl Write) -> bool {
 /// to do as `$1` and `$2`, for people who are not at this desktop.
 fn notify(message: &str, task: &str) -> Result<()> {
     let own = env::var("FOX_NOTIFY").ok().filter(|command| !command.is_empty());
-    let (name, mut command) = match &own {
-        Some(own) => {
-            let mut shell = Command::new("sh");
-            shell.args(["-c", own, "fox"]);
-            ("FOX_NOTIFY", shell)
-        }
-        None => {
-            let mut desktop = Command::new("notify-send");
-            desktop.args(["--app-name=fox", "--urgency=critical", "--"]);
-            ("notify-send", desktop)
-        }
+    let (name, mut command) = if let Some(own) = &own {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", own, "fox"]);
+        ("FOX_NOTIFY", shell)
+    } else {
+        let mut desktop = Command::new("notify-send");
+        desktop.args(["--app-name=fox", "--urgency=critical", "--"]);
+        ("notify-send", desktop)
     };
     let mut child = command
         .args([message, task])
@@ -862,7 +860,7 @@ fn plain<'a>(browser: &'a mut Command, args: &[&str]) -> &'a mut Command {
     browser.args(args)
 }
 
-fn not_started(e: io::Error) -> String {
+fn not_started(e: &io::Error) -> String {
     format!("agent-browser did not start: {e}. Is it on PATH?")
 }
 
@@ -952,7 +950,7 @@ pub fn address(dir: &Path) -> Result<Option<String>> {
     }
     let mut browser = Session::of(dir)?.own_browser();
     plain(&mut browser, &["get", "url"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = browser.spawn().map_err(not_started)?;
+    let mut child = browser.spawn().map_err(|e| not_started(&e))?;
     if wait_until(PATIENCE, || has_ended(&mut child), "the question").is_err() {
         child.kill().and_then(|()| child.wait()).map_err(|e| e.to_string())?;
         return Ok(None);
@@ -1131,3 +1129,6 @@ fn policy(dir: &Path) -> PathBuf {
 pub fn any_locked(root: &Path) -> Result<bool> {
     Ok(sessions(root)?.iter().any(|dir| locked(dir).unwrap_or(false)))
 }
+
+#[cfg(test)]
+mod tests;

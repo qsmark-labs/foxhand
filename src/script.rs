@@ -95,12 +95,10 @@ pub fn run(mut session: Session, engine_name: Option<String>, file: &str, args: 
 /// the order of the list. An error does not stop the other items. At the end it throws all errors with
 /// their items. Only a stop, or a human who took over, ends it before.
 fn parallel(
-    engine: &Engine,
-    script: &AST,
     main: &Page,
-    list: Array,
+    list: &[Dynamic],
     browsers: i64,
-    work: &FnPtr,
+    work: impl Fn(Page, Dynamic) -> Answer<Dynamic> + Sync,
 ) -> Answer<Array> {
     let browsers =
         usize::try_from(browsers).ok().filter(|n| *n > 0).ok_or("parallel needs at least 1 browser")?;
@@ -115,7 +113,7 @@ fn parallel(
         let result = loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
             let Some(item) = list.get(index) else { break Ok(()) };
-            match work.call::<Dynamic>(engine, script, (page.clone(), item.clone())) {
+            match work(page.clone(), item.clone()) {
                 Ok(answer) => answers.lock().unwrap_or_else(PoisonError::into_inner)[index] = answer,
                 Err(error) if matches!(error.unwrap_inner(), EvalAltResult::ErrorTerminated(..)) => {
                     // The other browsers start nothing more.
@@ -173,7 +171,8 @@ fn engine(page: &Page, script: &Arc<OnceLock<AST>>) -> Engine {
         "parallel",
         move |context: NativeCallContext, list: Array, browsers: i64, work: FnPtr| -> Answer<Array> {
             let script = script.get().ok_or("parallel needs a running script")?;
-            parallel(context.engine(), script, &main, list, browsers, &work)
+            let engine = context.engine();
+            parallel(&main, &list, browsers, |page, item| work.call(engine, script, (page, item)))
         },
     );
 
@@ -320,3 +319,6 @@ fn read_tsv(file: &Path) -> Result<Array> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

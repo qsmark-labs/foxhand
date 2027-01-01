@@ -30,7 +30,9 @@ pub fn status(root: &Path) -> Result<()> {
         return Ok(());
     }
     say(&format!("{:<24} {:<11} {:>8}  {:<7} PAGE", "SESSION", "ENGINE", "MEMORY", "HELD BY"));
-    lines.iter().for_each(|line| say(line));
+    for line in &lines {
+        say(line);
+    }
     Ok(())
 }
 
@@ -63,10 +65,8 @@ fn line(dir: &Path, processes: &HashMap<u32, Vec<u32>>) -> Option<String> {
         let task = message(dir).map(|text| format!("{text}\n    ")).unwrap_or_default();
         // Without an address the live page did not start.
         let page = view::address(dir).map(|page| format!("{page}, then press Done there, or "));
-        line += &format!(
-            "\n    waits for you: {task}{}in a terminal: fox --session {name} return",
-            page.unwrap_or_default()
-        );
+        let page = page.unwrap_or_default();
+        line = format!("{line}\n    waits for you: {task}{page}in a terminal: fox --session {name} return");
     }
     Some(line)
 }
@@ -150,3 +150,6 @@ fn opens(root: &Path, engine: &str) -> Result<String> {
         other => Err(format!("the title was '{other}'")),
     }
 }
+
+#[cfg(test)]
+mod tests;
