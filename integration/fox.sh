@@ -171,5 +171,10 @@ is "same page all along" "$(f get text "#nonce")" "$nonce"
 
 # A caller such as cron has another folder for the sockets.
 XDG_RUNTIME_DIR=$work/cron f --session cron open about:blank >/dev/null
+f close --all --help >/dev/null
+is "asking for help closes nothing" "$(f status | grep -c '^cron ')" 1
+# A browser that fox did not start, in a folder that is left over.
+mkdir "$work/.local/share/fox/foreign"
+agent-browser --session foreign open about:blank >/dev/null 2>&1
 f close --all >/dev/null
 is "close --all closes every session" "$(f status)" "no browser is open"

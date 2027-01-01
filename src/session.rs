@@ -519,10 +519,10 @@ impl Session {
     /// Hands the command over to agent-browser and ends with its exit code.
     pub fn pass(&self, words: &[&str]) -> Result<()> {
         self.guard(words)?;
-        if closes_all(words) {
+        if closes(words) && closes_all(words) {
             // One by one, because each may have its own socket folder. agent-browser closes what is not of fox.
             let all = sessions(self.root())?;
-            let open = all.iter().filter(|dir| running(dir).is_some());
+            let open = all.iter().filter(|dir| running(dir).is_some() && policy(dir).exists());
             let closed: Vec<_> = open.map(|dir| Self::of(dir)?.close()).collect();
             closed.into_iter().collect::<Result<()>>()?;
         }
@@ -550,16 +550,19 @@ impl Session {
         if running(&self.dir).is_none() {
             self.run(&["open", "about:blank"])?;
         }
-        let _turn = claim(&self.dir, TURN_LOCK, true)?;
-        let _starting = claim(&self.dir, START_LOCK, true)?;
+        let turn = claim(&self.dir, TURN_LOCK, true)?;
+        let starting = claim(&self.dir, START_LOCK, true)?;
         // The agent may have closed the browser or changed its engine until now.
         if !self.is_open() {
+            drop((turn, starting));
+            settle(&self.dir)?;
             return Err(format!("the browser of session '{}' just closed", self.name));
         }
-        engine_of(&self.dir)?.need(Ability::Takeover)?;
+        let now = Self::of(&self.dir)?;
+        now.engine.need(Ability::Takeover)?;
         self.set_policy(LOCK)?;
         // Commands of one session run in order, so this returns once the agent's last action is done.
-        self.call(self.own_browser(), &["get", "url"], "")
+        self.call(now.own_browser(), &["get", "url"], "")
             .and_then(|_| view::show(&self.dir))
             .map_err(|e| format!("session '{}' is locked, but {e}", self.name))?;
         say(&format!("You have control of session '{}': {}", self.name, self.live_page()));
